@@ -27,10 +27,43 @@ const HOME_NAV_LINKS: NavLink[] = [
   { href: "/vaults", label: "Vaults" },
 ];
 
+function NavItems({
+  links,
+  pathname,
+  padding,
+}: {
+  links: NavLink[];
+  pathname: string;
+  padding: string;
+}) {
+  return (
+    <>
+      {links.map((link) => {
+        const isActive = !link.hash && pathname === link.href;
+        const className = `nav-link inline-flex items-center min-h-[2.75rem] ${padding} transition-colors ${
+          isActive ? "text-cyan" : "text-muted hover:text-foreground"
+        }`;
+        return link.hash ? (
+          <a key={link.href} href={link.href} className={className}>
+            {link.label}
+          </a>
+        ) : (
+          <Link key={link.href} href={link.href} className={className}>
+            {link.label}
+          </Link>
+        );
+      })}
+    </>
+  );
+}
+
 export function Header() {
   const pathname = usePathname();
   const isHome = pathname === "/";
   const navLinks = isHome ? HOME_NAV_LINKS : APP_NAV_LINKS;
+  // Narrow layouts only have room for a couple of links; page links beat
+  // in-page anchors so Vaults is always one tap away for returning users.
+  const compactLinks = navLinks.filter((link) => !link.hash);
 
   return (
     <header className="sticky top-0 z-50 border-b border-line bg-background/85 backdrop-blur-xl">
@@ -59,47 +92,15 @@ export function Header() {
         </Link>
 
         <nav className="hidden md:flex items-center gap-2 absolute left-1/2 -translate-x-1/2">
-          {navLinks.map((link) => {
-            const isActive = !link.hash && pathname === link.href;
-            const className = `nav-link inline-flex items-center min-h-[2.75rem] px-4 transition-colors ${
-              isActive
-                ? "text-cyan"
-                : "text-muted hover:text-foreground"
-            }`;
-            return link.hash ? (
-              <a key={link.href} href={link.href} className={className}>
-                {link.label}
-              </a>
-            ) : (
-              <Link key={link.href} href={link.href} className={className}>
-                {link.label}
-              </Link>
-            );
-          })}
+          <NavItems links={navLinks} pathname={pathname} padding="px-4" />
         </nav>
 
         <div className="flex items-center gap-2 sm:gap-4 shrink-0 min-w-0">
-          {/* Tablet mini-nav (sm to md): /create + /vaults links. Hidden
-              below sm — at 375px the wordmark + WalletMultiButton
-              already saturate the gutter, so the mini-nav has nowhere to
-              live. Mobile users navigate via the wordmark → home links
-              and the footer instead. */}
+          {/* Tablet mini-nav (sm to md). Below sm the wordmark +
+              WalletMultiButton saturate this row, so phones get the
+              nav row under the bar instead. */}
           <nav className="hidden sm:flex md:hidden items-center">
-            {navLinks.slice(0, 2).map((link) => {
-              const isActive = !link.hash && pathname === link.href;
-              const className = `nav-link inline-flex items-center min-h-[2.75rem] px-2 transition-colors ${
-                isActive ? "text-cyan" : "text-muted hover:text-foreground"
-              }`;
-              return link.hash ? (
-                <a key={link.href} href={link.href} className={className}>
-                  {link.label}
-                </a>
-              ) : (
-                <Link key={link.href} href={link.href} className={className}>
-                  {link.label}
-                </Link>
-              );
-            })}
+            <NavItems links={compactLinks} pathname={pathname} padding="px-2" />
           </nav>
           {isHome ? (
             <Link
@@ -113,6 +114,13 @@ export function Header() {
           )}
         </div>
       </div>
+      {/* Phone nav row. The top bar is saturated by the wordmark + wallet
+          button at 375px, and most users arrive in a wallet's in-app
+          browser on a phone — without this row, /vaults was undiscoverable
+          there and users who had already locked funds couldn't find them. */}
+      <nav className="sm:hidden flex justify-center gap-6 border-t border-line">
+        <NavItems links={APP_NAV_LINKS} pathname={pathname} padding="px-3" />
+      </nav>
     </header>
   );
 }

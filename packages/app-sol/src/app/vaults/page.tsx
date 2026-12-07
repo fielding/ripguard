@@ -178,22 +178,27 @@ function VaultsBody() {
     return () => clearInterval(id);
   }, []);
 
+  // Read-only: this page only reads accounts and builds instructions with
+  // Anchor; every signature goes through wallet.sendTransaction. Gating on
+  // wallet.signTransaction used to leave wallets without it (some mobile /
+  // in-app wallets) connected but staring at a blank page.
+  const walletKey = wallet.publicKey;
   const provider = useMemo(() => {
-    if (!wallet.publicKey || !wallet.signTransaction) return null;
-    const anchorWallet = {
-      publicKey: wallet.publicKey,
-      signTransaction: wallet.signTransaction.bind(wallet),
-      signAllTransactions: wallet.signAllTransactions
-        ? wallet.signAllTransactions.bind(wallet)
-        : async () => {
-            throw new Error("Wallet does not support signAllTransactions.");
-          },
+    if (!walletKey) return null;
+    const readOnlyWallet = {
+      publicKey: walletKey,
+      signTransaction: async <T,>(): Promise<T> => {
+        throw new Error("Read-only provider cannot sign.");
+      },
+      signAllTransactions: async <T,>(): Promise<T[]> => {
+        throw new Error("Read-only provider cannot sign.");
+      },
       payer: undefined as never,
     };
-    return new AnchorProvider(connection, anchorWallet, {
+    return new AnchorProvider(connection, readOnlyWallet, {
       commitment: "confirmed",
     });
-  }, [connection, wallet]);
+  }, [connection, walletKey]);
 
   const loadStreams = useCallback(async () => {
     if (!provider || !wallet.publicKey) return;
@@ -379,7 +384,7 @@ function VaultsBody() {
           </div>
         )}
 
-        {wallet.connected && loading && streams === null && (
+        {wallet.connected && streams === null && !loadError && (
           <div className="mt-10 text-muted">Scanning your streams…</div>
         )}
 
