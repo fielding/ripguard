@@ -32,7 +32,7 @@ import {
   secondsUntilNext,
 } from "@/sol/vault-math";
 import { trackClaim, trackContractError } from "@/lib/analytics";
-import { isUserRejection, extractErrorReason } from "@/lib/errors";
+import { isUserRejection, extractErrorReason, withWalletHint } from "@/lib/errors";
 
 function shortKey(key: PublicKey | string, n = 4): string {
   const s = typeof key === "string" ? key : key.toBase58();
@@ -285,7 +285,10 @@ function VaultsBody() {
           error: friendly,
           contract: "sablier_lockup",
         });
-        toast.toast(friendly, "error");
+        toast.toast(
+          withWalletHint(friendly, wallet.wallet?.adapter.name),
+          "error",
+        );
       } finally {
         setClaimingMint(null);
       }
@@ -311,7 +314,10 @@ function VaultsBody() {
     } catch (err) {
       const e = err instanceof Error ? err : new Error(String(err));
       if (isUserRejection(e)) return;
-      toast.toast(extractErrorReason(e), "error");
+      toast.toast(
+        withWalletHint(extractErrorReason(e), wallet.wallet?.adapter.name),
+        "error",
+      );
     } finally {
       setUnwrapping(false);
     }

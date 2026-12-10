@@ -94,3 +94,16 @@ export function extractErrorReason(error: Error | null): string {
   if (trimmed && trimmed.length > 8) return `${trimmed}.`;
   return "Transaction failed. Please try again.";
 }
+
+/** Append a switch-to-Phantom hint to a wallet-sent failure when the user
+ *  is on MetaMask. MetaMask's Solana support has failed to simulate claims
+ *  that Phantom sends fine from the same address (2026-12-09), and a
+ *  wallet-side simulation failure never reaches the chain, so the user has
+ *  no other clue that the wallet itself is the problem. */
+export function withWalletHint(
+  reason: string,
+  walletName: string | null | undefined,
+): string {
+  if (!walletName?.toLowerCase().includes("metamask")) return reason;
+  return `${reason} MetaMask sometimes can't send RipGuard transactions. If this keeps failing, connect the same wallet in Phantom and try again.`;
+}

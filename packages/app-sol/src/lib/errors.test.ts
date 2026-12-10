@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { isUserRejection, extractErrorReason } from "./errors";
+import { isUserRejection, extractErrorReason, withWalletHint } from "./errors";
 
 describe("isUserRejection", () => {
   it("returns false for null", () => {
@@ -71,5 +71,22 @@ describe("extractErrorReason", () => {
   it("falls back to a clean first sentence", () => {
     expect(extractErrorReason(new Error("Something weird happened. With extra detail.")))
       .toBe("Something weird happened.");
+  });
+});
+
+describe("withWalletHint", () => {
+  it("adds the Phantom hint for MetaMask", () => {
+    expect(withWalletHint("Transaction failed.", "MetaMask")).toMatch(
+      /^Transaction failed\. MetaMask .*Phantom/,
+    );
+  });
+
+  it("leaves other wallets' messages alone", () => {
+    expect(withWalletHint("Transaction failed.", "Phantom")).toBe(
+      "Transaction failed.",
+    );
+    expect(withWalletHint("Transaction failed.", undefined)).toBe(
+      "Transaction failed.",
+    );
   });
 });
