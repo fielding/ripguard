@@ -70,6 +70,13 @@ export const sablierLockupAbi = [
   },
   {
     type: "function",
+    name: "getUnderlyingToken",
+    inputs: [{ name: "streamId", type: "uint256" }],
+    outputs: [{ name: "", type: "address" }],
+    stateMutability: "view",
+  },
+  {
+    type: "function",
     name: "getWithdrawnAmount",
     inputs: [{ name: "streamId", type: "uint256" }],
     outputs: [{ name: "", type: "uint128" }],

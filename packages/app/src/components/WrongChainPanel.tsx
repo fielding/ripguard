@@ -41,7 +41,7 @@ export function WrongChainPanel({ children }: { children: React.ReactNode }) {
             <span className="text-foreground">{c.name}</span>
           </span>
         ))}
-        . Switch your wallet to lock USDC.
+        . Switch your wallet to lock USDC or USDT.
       </p>
       <div className="flex flex-wrap gap-3 justify-center">
         {supportedForDeployment.map((c) => (

@@ -46,8 +46,8 @@ export function parsePositiveDurationParam(value: string | null): number | null 
   return parsed;
 }
 
-/** Parse a URL param into a valid USDC amount string. Decimal cap defaults to 6
- * (USDC on every EVM chain except BNB, which uses 18). */
+/** Parse a URL param into a valid token amount string. Decimal cap defaults to 6
+ * (USDC and USDT on every EVM chain except BNB, which uses 18). */
 export function parseAmountParam(value: string | null, decimals: number = 6): string {
   if (!value) return "";
   const re = new RegExp(`^(\\d+\\.?\\d{0,${decimals}}|\\d*\\.\\d{1,${decimals}})$`);

@@ -14,7 +14,14 @@ import {
   useWriteContract,
   useWaitForTransactionReceipt,
 } from "wagmi";
-import { DEPLOYMENT_CHAINS, getChainConfig, isSupportedDeploymentChain, DEFAULT_CHAIN_ID } from "@/config/chains";
+import {
+  DEPLOYMENT_CHAINS,
+  getChainConfig,
+  isSupportedDeploymentChain,
+  DEFAULT_CHAIN_ID,
+  findDepositToken,
+  type DepositToken,
+} from "@/config/chains";
 import { IS_TESTNET } from "@/config/contracts";
 import { sablierLockupAbi } from "@/config/abis";
 import { WrongChainPanel } from "@/components/WrongChainPanel";
@@ -36,8 +43,12 @@ import {
 
 type Tranche = { amount: bigint; timestamp: number };
 
+// Widest decimals among deposit tokens (BNB Chain's Binance-Peg pair).
+const TOTALS_DECIMALS = 18;
+
 type VaultData = {
   streamId: bigint;
+  token: DepositToken;
   totalAmount: bigint;
   cliffSeconds: number;
   totalSeconds: number;
@@ -102,7 +113,6 @@ function VaultCard({
   index,
   chainId,
   chainName,
-  usdcDecimals,
   sablierAddress,
   explorerUrl,
 }: {
@@ -112,11 +122,11 @@ function VaultCard({
   index: number;
   chainId: number;
   chainName: string;
-  usdcDecimals: number;
   sablierAddress: Address;
   explorerUrl: string;
 }) {
   const [now, setNow] = useState(() => Math.floor(Date.now() / 1000));
+  const { symbol, decimals } = vault.token;
 
   const nextTranche =
     vault.tranches?.find((t) => t.timestamp > now) ?? null;
@@ -191,8 +201,8 @@ function VaultCard({
         </div>
         <div className="sm:text-right">
           <div className="font-display text-2xl tabular tracking-tight">
-            {formatTokenAmount(vault.deposited, usdcDecimals)}
-            <span className="text-sm text-muted font-sans ml-1.5 tracking-wider">USDC</span>
+            {formatTokenAmount(vault.deposited, decimals)}
+            <span className="text-sm text-muted font-sans ml-1.5 tracking-wider">{symbol}</span>
           </div>
           <div className="eyebrow mt-1">Total locked</div>
         </div>
@@ -225,10 +235,10 @@ function VaultCard({
         </div>
         <div className="flex justify-between text-xs tabular">
           <span className="text-muted">
-            {formatTokenAmount(vested, usdcDecimals)} unlocked
+            {formatTokenAmount(vested, decimals)} unlocked
           </span>
           <span className="text-faint">
-            {formatTokenAmount(remaining, usdcDecimals)} remaining
+            {formatTokenAmount(remaining, decimals)} remaining
           </span>
         </div>
       </div>
@@ -248,8 +258,8 @@ function VaultCard({
           <div
             className={`font-display text-3xl text-cyan tabular tracking-tight ${canClaim ? "animate-claim-pulse" : ""}`}
           >
-            {formatTokenAmount(vault.claimable, usdcDecimals)}
-            <span className="text-sm text-cyan/60 font-sans ml-1.5 tracking-wider">USDC</span>
+            {formatTokenAmount(vault.claimable, decimals)}
+            <span className="text-sm text-cyan/60 font-sans ml-1.5 tracking-wider">{symbol}</span>
           </div>
           {!canClaim && !isClaimingThis && (
             <span className="text-xs text-faint mt-1 block tabular">
@@ -289,7 +299,8 @@ function VaultCard({
       {showShare && (
         <ShareCard
           streamId={vault.streamId}
-          amountLocked={formatTokenAmount(vault.deposited, usdcDecimals)}
+          amountLocked={formatTokenAmount(vault.deposited, decimals)}
+          tokenSymbol={symbol}
           scheduleType={getLockLabel(vault.streamId, chainId, vault.cliffSeconds, vault.totalSeconds, vault.tranches !== null)}
           endDate={new Date(vault.endTime * 1000)}
           nextUnlock={nextUnlockLabel}
@@ -346,7 +357,7 @@ function VaultDashboard() {
   const chainConfig = getChainConfig(
     isSupportedDeploymentChain(chainId, IS_TESTNET) ? chainId : DEFAULT_CHAIN_ID,
   );
-  const { sablierLockup, usdcDecimals, explorerUrl, explorerName } = chainConfig;
+  const { sablierLockup, explorerUrl, explorerName } = chainConfig;
   const publicClient = usePublicClient();
   const { toast } = useToast();
 
@@ -474,6 +485,10 @@ function VaultDashboard() {
   const vaults: VaultData[] = streams
     .map((stream, i) => {
       const { startTime, endTime, cliffTime, deposited, withdrawn } = stream;
+      // Discovery already dropped unknown tokens; this only trips if the
+      // token list changed under a cached result.
+      const token = findDepositToken(chainConfig, stream.token);
+      if (!token) return null;
 
       const claimableResult = claimableResults?.[i];
       const claimable = claimableResult?.status === "success"
@@ -497,6 +512,7 @@ function VaultDashboard() {
 
       return {
         streamId: stream.tokenId,
+        token,
         totalAmount: deposited,
         cliffSeconds,
         totalSeconds,
@@ -720,12 +736,20 @@ function VaultDashboard() {
   // never repeats a single card's "Total locked" figure or counts a fully
   // claimed test lock as money still in a vault. Both misreads came up in
   // support as "it merged my vaults" / "the balance is off".
+  //
+  // Vaults can mix USDC and USDT, so amounts are scaled to a common 18
+  // decimals before summing; both are dollars, which is all these show.
+  const toCommon = (v: VaultData, amount: bigint) =>
+    amount * BigInt(10) ** BigInt(TOTALS_DECIMALS - v.token.decimals);
+  const tokenNotes = [
+    ...new Set(vaults.flatMap((v) => (v.token.note ? [v.token.note] : []))),
+  ];
   const totals = vaults.length >= 2
     ? vaults.reduce(
         (acc, v) => ({
-          stillLocked: acc.stillLocked + (v.deposited - v.withdrawn - v.claimable),
-          claimable: acc.claimable + v.claimable,
-          claimed: acc.claimed + v.withdrawn,
+          stillLocked: acc.stillLocked + toCommon(v, v.deposited - v.withdrawn - v.claimable),
+          claimable: acc.claimable + toCommon(v, v.claimable),
+          claimed: acc.claimed + toCommon(v, v.withdrawn),
         }),
         { stillLocked: BigInt(0), claimable: BigInt(0), claimed: BigInt(0) }
       )
@@ -733,11 +757,11 @@ function VaultDashboard() {
 
   return (
     <div className="flex-1 w-full max-w-4xl mx-auto px-5 sm:px-8 pb-24 space-y-10">
-      {chainConfig.usdcNote && (
-        <p className="text-xs text-faint leading-relaxed pt-1">
-          {chainConfig.usdcNote}
+      {tokenNotes.map((note) => (
+        <p key={note} className="text-xs text-faint leading-relaxed pt-1">
+          {note}
         </p>
-      )}
+      ))}
       {totals && (
         <div className="border-y border-line py-7 space-y-4">
           <div className="eyebrow text-faint">
@@ -749,20 +773,20 @@ function VaultDashboard() {
               <span
                 className={`font-display text-cyan text-4xl tabular tracking-tight leading-none ${totals.claimable > BigInt(0) ? "animate-claim-pulse" : ""}`}
               >
-                {formatTokenAmount(totals.claimable, usdcDecimals)}
+                {formatTokenAmount(totals.claimable, TOTALS_DECIMALS)}
               </span>
               <span className="eyebrow">Claimable now</span>
             </li>
             {/* Context: what's behind it */}
             <li className="flex items-baseline gap-2">
               <span className="font-display text-foreground text-xl tabular tracking-tight">
-                {formatTokenAmount(totals.stillLocked, usdcDecimals)}
+                {formatTokenAmount(totals.stillLocked, TOTALS_DECIMALS)}
               </span>
               <span className="eyebrow text-faint">Still locked</span>
             </li>
             <li className="flex items-baseline gap-2">
               <span className="font-display text-foreground text-xl tabular tracking-tight">
-                {formatTokenAmount(totals.claimed, usdcDecimals)}
+                {formatTokenAmount(totals.claimed, TOTALS_DECIMALS)}
               </span>
               <span className="eyebrow text-faint">Claimed</span>
             </li>
@@ -805,7 +829,6 @@ function VaultDashboard() {
               index={i}
               chainId={chainId}
               chainName={chainConfig.name}
-              usdcDecimals={usdcDecimals}
               sablierAddress={sablierLockup}
               explorerUrl={explorerUrl}
             />
