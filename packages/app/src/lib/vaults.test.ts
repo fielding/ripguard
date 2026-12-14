@@ -22,8 +22,10 @@ const BSC: ChainConfig = {
   name: "BNB Chain",
   shortName: "BNB",
   sablierLockup: "0x6E0baD2c077d699841F1929b45bfb93FAfBEd395",
-  usdc: "0x8AC76a51cc950d9822D68b83fE1Ad97B32Cd580d",
-  usdcDecimals: 18,
+  tokens: [
+    { symbol: "USDC", address: "0x8AC76a51cc950d9822D68b83fE1Ad97B32Cd580d", decimals: 18 },
+    { symbol: "USDT", address: "0x55d398326f99059fF775485246999027B3197955", decimals: 18 },
+  ],
   treasury: "0x847F640bE052b0700C31F72Dce622F4C6286934E",
   explorerUrl: "https://bscscan.com",
   explorerName: "BscScan",
@@ -36,14 +38,18 @@ const BASE: ChainConfig = {
   name: "Base",
   shortName: "Base",
   sablierLockup: "0xb5D78DD3276325f5FAF3106Cc4Acc56E28e0Fe3B",
-  usdcDecimals: 6,
+  tokens: [{ symbol: "USDC", address: "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913", decimals: 6 }],
 };
+const BSC_USDT = "0x55d398326f99059ff775485246999027b3197955";
+const BASE_USDC = "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913";
+const NOT_A_DEPOSIT_TOKEN = "0x000000000000000000000000000000000000beef";
 
 // Wire shape from the Envio indexer (numerics as strings, cliffTime nullable).
 const ROW_1645 = {
   chainId: "56",
   contract: "0x6e0bad2c077d699841f1929b45bfb93fafbed395",
   tokenId: "1645",
+  asset: { address: BSC_USDT },
   depositAmount: "3030000000000000000000",
   withdrawnAmount: "0",
   startTime: "1788527705",
@@ -54,6 +60,7 @@ const ROW_BASE_711 = {
   chainId: "8453",
   contract: "0xb5d78dd3276325f5faf3106cc4acc56e28e0fe3b",
   tokenId: "711",
+  asset: { address: BASE_USDC },
   depositAmount: "5000000",
   withdrawnAmount: "1000000",
   startTime: "1788000000",
@@ -93,6 +100,7 @@ describe("fetchIndexedStreams", () => {
       {
         chainId: 56,
         tokenId: BigInt(1645),
+        token: BSC_USDT,
         deposited: BigInt("3030000000000000000000"),
         withdrawn: BigInt(0),
         startTime: 1788527705,
@@ -102,6 +110,7 @@ describe("fetchIndexedStreams", () => {
       {
         chainId: 8453,
         tokenId: BigInt(711),
+        token: BASE_USDC,
         deposited: BigInt(5_000_000),
         withdrawn: BigInt(1_000_000),
         startTime: 1788000000,
@@ -124,6 +133,15 @@ describe("fetchIndexedStreams", () => {
     const fetchImpl = vi
       .fn()
       .mockResolvedValue(jsonResponse({ data: { LockupStream: [foreign, ROW_1645] } }));
+    const streams = await fetchIndexedStreams(OWNER, [BSC], fetchImpl);
+    expect(streams.map((s) => s.tokenId)).toEqual([BigInt(1645)]);
+  });
+
+  it("drops streams in tokens RipGuard never locks", async () => {
+    const foreignToken = { ...ROW_1645, tokenId: "1700", asset: { address: NOT_A_DEPOSIT_TOKEN } };
+    const fetchImpl = vi
+      .fn()
+      .mockResolvedValue(jsonResponse({ data: { LockupStream: [foreignToken, ROW_1645] } }));
     const streams = await fetchIndexedStreams(OWNER, [BSC], fetchImpl);
     expect(streams.map((s) => s.tokenId)).toEqual([BigInt(1645)]);
   });
@@ -174,6 +192,7 @@ describe("splitByChain", () => {
   const mk = (chainId: number, tokenId: number): StreamRecord => ({
     chainId,
     tokenId: BigInt(tokenId),
+    token: BASE_USDC,
     deposited: BigInt(1),
     withdrawn: BigInt(0),
     startTime: 1,
@@ -265,10 +284,11 @@ describe("readStreamsOnChain", () => {
   const ok = (result: unknown): Result => ({ status: "success", result });
   const fail = (msg: string): Result => ({ status: "failure", error: new Error(msg) });
 
-  // Six reads per id, in STREAM_READS order.
-  const owned = (owner: Address, start: number, end: number, cliff: number, dep: bigint, wd: bigint) => [
-    ok(owner), ok(start), ok(end), ok(cliff), ok(dep), ok(wd),
-  ];
+  // Seven reads per id, in STREAM_READS order.
+  const owned = (
+    owner: Address, start: number, end: number, cliff: number, dep: bigint, wd: bigint,
+    token: string = "0x55d398326f99059fF775485246999027B3197955",
+  ) => [ok(owner), ok(start), ok(end), ok(cliff), ok(dep), ok(wd), ok(token)];
 
   function client(results: Result[]) {
     const multicall = vi.fn().mockResolvedValue(results);
@@ -286,7 +306,7 @@ describe("readStreamsOnChain", () => {
       ...owned(OWNER, 100, 200, 199, BigInt(5), BigInt(5)),
       ...owned(OTHER, 300, 400, 0, BigInt(9), BigInt(0)),
       ...owned(OWNER, 150, 250, 249, BigInt(3030), BigInt(0)),
-      ...[fail("ERC721NonexistentToken"), ok(0), ok(0), ok(0), ok(BigInt(0)), ok(BigInt(0))],
+      ...[fail("ERC721NonexistentToken"), ok(0), ok(0), ok(0), ok(BigInt(0)), ok(BigInt(0)), ok(BSC_USDT)],
     ]);
     const streams = await readStreamsOnChain(c, BSC, OWNER, [
       BigInt(1644), BigInt(1), BigInt(1645), BigInt(99999),
@@ -294,7 +314,7 @@ describe("readStreamsOnChain", () => {
 
     expect(multicall).toHaveBeenCalledTimes(1);
     const { contracts } = multicall.mock.calls[0][0];
-    expect(contracts).toHaveLength(4 * 6);
+    expect(contracts).toHaveLength(4 * 7);
     expect(contracts[0]).toMatchObject({
       address: BSC.sablierLockup,
       functionName: "ownerOf",
@@ -302,14 +322,23 @@ describe("readStreamsOnChain", () => {
     });
 
     expect(streams).toEqual<StreamRecord[]>([
-      { chainId: 56, tokenId: BigInt(1645), deposited: BigInt(3030), withdrawn: BigInt(0), startTime: 150, endTime: 250, cliffTime: 249 },
-      { chainId: 56, tokenId: BigInt(1644), deposited: BigInt(5), withdrawn: BigInt(5), startTime: 100, endTime: 200, cliffTime: 199 },
+      { chainId: 56, tokenId: BigInt(1645), token: BSC_USDT, deposited: BigInt(3030), withdrawn: BigInt(0), startTime: 150, endTime: 250, cliffTime: 249 },
+      { chainId: 56, tokenId: BigInt(1644), token: BSC_USDT, deposited: BigInt(5), withdrawn: BigInt(5), startTime: 100, endTime: 200, cliffTime: 199 },
     ]);
+  });
+
+  it("drops owned streams in tokens RipGuard never locks", async () => {
+    const { client: c } = client([
+      ...owned(OWNER, 100, 200, 199, BigInt(5), BigInt(0), NOT_A_DEPOSIT_TOKEN),
+      ...owned(OWNER, 150, 250, 249, BigInt(7), BigInt(0)),
+    ]);
+    const streams = await readStreamsOnChain(c, BSC, OWNER, [BigInt(1), BigInt(2)]);
+    expect(streams.map((s) => s.tokenId)).toEqual([BigInt(2)]);
   });
 
   it("throws instead of rendering a partially-read owned stream", async () => {
     const { client: c } = client([
-      ok(OWNER), ok(100), ok(200), ok(199), fail("rate limited"), ok(BigInt(0)),
+      ok(OWNER), ok(100), ok(200), ok(199), fail("rate limited"), ok(BigInt(0)), ok(BSC_USDT),
     ]);
     await expect(readStreamsOnChain(c, BSC, OWNER, [BigInt(1644)])).rejects.toThrow(
       /stream #1644.*rate limited/,

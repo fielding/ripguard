@@ -4,7 +4,8 @@ import { useRef, useEffect, useState, useCallback } from "react";
 
 type ShareCardProps = {
   streamId: bigint;
-  amountLocked: string; // formatted USDC string
+  amountLocked: string; // formatted token amount, no symbol
+  tokenSymbol: string;
   scheduleType: string;
   endDate: Date;
   nextUnlock: string; // countdown string
@@ -20,7 +21,7 @@ function drawCard(
   props: ShareCardProps,
   masked: boolean
 ) {
-  const { streamId, amountLocked, scheduleType, endDate, nextUnlock, sablierAddress, chainName } = props;
+  const { streamId, amountLocked, tokenSymbol, scheduleType, endDate, nextUnlock, sablierAddress, chainName } = props;
 
   // Background
   ctx.fillStyle = "#0a0a0a";
@@ -63,7 +64,7 @@ function drawCard(
   ctx.fillStyle = "#ffffff";
   ctx.font = "bold 36px system-ui, -apple-system, sans-serif";
   const displayAmount = masked ? "***.**" : amountLocked;
-  ctx.fillText(`${displayAmount} USDC`, 32, 120);
+  ctx.fillText(`${displayAmount} ${tokenSymbol}`, 32, 120);
 
   // Schedule type
   ctx.fillStyle = "rgba(255,255,255,0.5)";

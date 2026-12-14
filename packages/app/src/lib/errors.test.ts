@@ -61,9 +61,9 @@ describe("extractErrorReason", () => {
 
   it("detects ERC-20 specific errors", () => {
     expect(extractErrorReason(new Error("ERC20: transfer amount exceeds balance")))
-      .toBe("Insufficient USDC balance.");
+      .toBe("Not enough tokens in the wallet.");
     expect(extractErrorReason(new Error("ERC20: insufficient allowance")))
-      .toBe("USDC approval insufficient.");
+      .toBe("Token approval is too low. Approve again.");
   });
 
   it("preserves a clean first sentence for unknown errors", () => {

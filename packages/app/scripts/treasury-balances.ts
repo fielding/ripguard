@@ -5,7 +5,8 @@
  *   pnpm balances 0xAddr...    → checks any address (e.g. cold-storage sweep target)
  *
  * Uses each chain's default public RPC (no API key, no env config). One read
- * per chain via viem. Non-zero balances render in cyan; zeros are dim.
+ * per deposit token per chain via viem. Non-zero balances render in cyan;
+ * zeros are dim. The total adds USDC and USDT as dollars.
  *
  * Adding a chain to chains.ts auto-includes it here — there's no separate
  * list to maintain. Testnets are filtered out (they don't earn revenue).
@@ -13,7 +14,7 @@
 
 import { createPublicClient, formatUnits, getAddress, http, isAddress, type Address } from "viem";
 import * as wagmiChains from "viem/chains";
-import { CHAINS, type ChainConfig } from "../src/config/chains";
+import { CHAINS, type ChainConfig, type DepositToken } from "../src/config/chains";
 
 // Per-chain RPC overrides. viem's default for Ethereum (eth.merkle.io) gets
 // rate-limited (HTTP 429) under back-to-back reads, so we keep a list of
@@ -61,6 +62,7 @@ type RpcAttempt = { url: string; ok: boolean; error?: string };
 
 type Result = {
   chain: ChainConfig;
+  token: DepositToken;
   balance: bigint;
   error: string | null;
   attempts: RpcAttempt[];
@@ -87,10 +89,14 @@ function shortHost(url: string): string {
   }
 }
 
-async function fetchBalance(chain: ChainConfig, address: Address): Promise<Result> {
+async function fetchBalance(
+  chain: ChainConfig,
+  token: DepositToken,
+  address: Address,
+): Promise<Result> {
   const wagmiChain = chainIdToWagmiChain[chain.chainId];
   if (!wagmiChain) {
-    return { chain, balance: BigInt(0), error: "no RPC mapping", attempts: [] };
+    return { chain, token, balance: BigInt(0), error: "no RPC mapping", attempts: [] };
   }
   // Walk the candidate RPCs in order, recording each attempt so callers can
   // see which one served (and which failed silently behind a fallback).
@@ -105,19 +111,19 @@ async function fetchBalance(chain: ChainConfig, address: Address): Promise<Resul
         transport: http(url, { timeout: 8_000, retryCount: 0 }),
       });
       const balance = await client.readContract({
-        address: chain.usdc,
+        address: token.address,
         abi: ERC20_BALANCE_OF_ABI,
         functionName: "balanceOf",
         args: [address],
       });
       attempts.push({ url, ok: true });
-      return { chain, balance, error: null, attempts };
+      return { chain, token, balance, error: null, attempts };
     } catch (err) {
       attempts.push({ url, ok: false, error: shortMsg(err) });
     }
   }
   const lastError = attempts[attempts.length - 1]?.error ?? "no RPCs available";
-  return { chain, balance: BigInt(0), error: lastError, attempts };
+  return { chain, token, balance: BigInt(0), error: lastError, attempts };
 }
 
 function resolveTargetAddress(): Address {
@@ -145,11 +151,13 @@ async function main() {
 
   process.stdout.write(`\n  ${c.dim}Address${c.reset}  ${target}\n\n`);
 
-  const results = await Promise.all(mainnetChains.map((chain) => fetchBalance(chain, target)));
+  const results = await Promise.all(
+    mainnetChains.flatMap((chain) => chain.tokens.map((token) => fetchBalance(chain, token, target))),
+  );
 
   let totalDisplay = 0;
   for (const r of results) {
-    const display = formatUnits(r.balance, r.chain.usdcDecimals);
+    const display = formatUnits(r.balance, r.token.decimals);
     const num = Number(display);
     totalDisplay += num;
 
@@ -158,7 +166,7 @@ async function main() {
     const note = r.error ? ` ${c.dim}(${r.error})${c.reset}` : "";
 
     console.log(
-      `  ${color}${r.chain.name.padEnd(14)}${c.reset} ${color}${formatted.padStart(14)} USDC${c.reset}${note}`
+      `  ${color}${r.chain.name.padEnd(14)}${c.reset} ${color}${formatted.padStart(14)} ${r.token.symbol}${c.reset}${note}`
     );
 
     // Surface RPC failures even when a later fallback succeeded — these are
@@ -176,7 +184,7 @@ async function main() {
   const totalColor = totalDisplay > 0 ? c.cyan + c.bold : c.dim;
   console.log(`  ${c.dim}${"─".repeat(34)}${c.reset}`);
   console.log(
-    `  ${totalColor}${"Total".padEnd(14)} ${totalDisplay.toFixed(6).padStart(14)} USDC${c.reset}\n`
+    `  ${totalColor}${"Total".padEnd(14)} ${totalDisplay.toFixed(6).padStart(14)} USD${c.reset}\n`
   );
 }
 

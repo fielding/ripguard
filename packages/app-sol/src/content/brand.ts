@@ -21,7 +21,7 @@ export const BRAND = {
 
   // SEO / share metadata (tighter than the hero description)
   metaDescription:
-    `The "cash this out, don't let me play" button. Lock USDC into a reload you designed for yourself. Non-custodial. Non-cancelable. Powered by Sablier.`,
+    `The "cash this out, don't let me play" button. Lock USDC on Solana into a reload you designed for yourself. Non-custodial. Non-cancelable. Powered by Sablier.`,
 
   // Social share image
   ogHeadline: "Lock your winnings before you give them back.",
@@ -43,7 +43,9 @@ export const BRAND = {
  * keep em dashes out of user-facing strings (brand rule).
  */
 export function getSiteTitle(options: { testnet: boolean; pageTitle?: string }): string {
-  const brand = options.testnet ? BRAND.testnetName : BRAND.name;
+  // "on Solana" keeps this host's titles distinct from ripguard.xyz's, so the
+  // two sites don't compete for the same results.
+  const brand = `${options.testnet ? BRAND.testnetName : BRAND.name} on Solana`;
   if (options.pageTitle) {
     return `${options.pageTitle} · ${brand}`;
   }
