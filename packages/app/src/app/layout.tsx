@@ -47,7 +47,7 @@ export const metadata: Metadata = {
   },
   metadataBase: new URL(siteUrl),
   alternates: {
-    canonical: siteUrl,
+    canonical: "/",
   },
   robots: IS_TESTNET
     ? { index: false, follow: false }
@@ -68,6 +68,25 @@ export const metadata: Metadata = {
     description: BRAND.metaDescription,
     // Image comes from `src/app/twitter-image.tsx` (file-based convention).
   },
+};
+
+const jsonLd = {
+  "@context": "https://schema.org",
+  "@graph": [
+    {
+      "@type": "WebSite",
+      name: BRAND.name,
+      url: siteUrl,
+      description: BRAND.metaDescription,
+    },
+    {
+      "@type": "Organization",
+      name: BRAND.name,
+      url: siteUrl,
+      logo: `${siteUrl}/logo-icon.png`,
+      sameAs: ["https://x.com/ripguardxyz"],
+    },
+  ],
 };
 
 export default function RootLayout({
@@ -102,6 +121,15 @@ export default function RootLayout({
             `,
           }}
         />
+        {!IS_TESTNET && (
+          <script
+            type="application/ld+json"
+            // "<" escaped so brand copy can never close the script tag.
+            dangerouslySetInnerHTML={{
+              __html: JSON.stringify(jsonLd).replace(/</g, "\\u003c"),
+            }}
+          />
+        )}
       </head>
       <body
         className={`${archivo.variable} ${archivoBlack.variable} antialiased bg-background text-foreground`}
