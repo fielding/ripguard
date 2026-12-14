@@ -1,15 +1,17 @@
 import type { Metadata } from "next";
+import { IS_TESTNET } from "@/config/solsab";
+import { getSiteTitle } from "@/content/brand";
+import { pageMetadata } from "@/lib/seo";
 
-export const metadata: Metadata = {
-  title: "Your Vaults · RipGuard",
+export const metadata: Metadata = pageMetadata({
+  title: getSiteTitle({ testnet: IS_TESTNET, pageTitle: "Your Vaults" }),
   description:
     "View and claim from your time-locked USDC vaults on Solana. Track vesting progress, see claimable amounts, and withdraw when unlocked.",
-  openGraph: {
-    title: "Your Vaults · RipGuard",
-    description:
-      "View and claim from your time-locked USDC vaults on Solana. Track vesting progress and withdraw when unlocked.",
-  },
-};
+  shortDescription:
+    "View and claim from your time-locked USDC vaults on Solana. Track vesting progress and withdraw when unlocked.",
+  path: "/vaults",
+  noindex: true,
+});
 
 export default function VaultsLayout({
   children,
