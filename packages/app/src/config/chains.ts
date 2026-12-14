@@ -1,12 +1,28 @@
 import { type Address } from "viem";
 
+export type DepositToken = {
+  /** What the UI calls it. Bridged variants keep the familiar name and
+   *  explain themselves in `note`. */
+  symbol: "USDC" | "USDT";
+  address: Address;
+  decimals: number;
+  /** Tether on Ethereum reverts approve(x) while a non-zero allowance is
+   *  outstanding, so a partial allowance has to be reset to 0 first. */
+  requiresAllowanceReset?: boolean;
+  /** Disclosure shown wherever this token is in play — e.g. BNB Chain's
+   *  Binance-Peg stablecoins, a real distinction users should know about. */
+  note?: string;
+};
+
 export type ChainConfig = {
   chainId: number;
   name: string;
   shortName: string;
   sablierLockup: Address;
-  usdc: Address;
-  usdcDecimals: number;
+  /** Tokens /create can lock on this chain. The first is the default. Every
+   *  address was checked on-chain (symbol, decimals, a simulated approve +
+   *  Sablier create) before it went in. */
+  tokens: readonly [DepositToken, ...DepositToken[]];
   treasury: Address;
   explorerUrl: string;
   // Brand name of the explorer at explorerUrl, used as link/button copy.
@@ -21,10 +37,6 @@ export type ChainConfig = {
   // ripguard.xyz; re-check before adding one.
   rpcUrls: readonly string[];
   isTestnet: boolean;
-  // Optional disclosure shown in /create and /vaults when this chain is
-  // active. Used today to flag that BNB Chain "USDC" is Binance-Peg, not
-  // Circle-native — a real distinction users should know about.
-  usdcNote?: string;
 };
 
 export const ZERO_ADDRESS: Address = "0x0000000000000000000000000000000000000000";
@@ -39,8 +51,15 @@ const ETHEREUM_DEFAULT: ChainConfig = {
   name: "Ethereum",
   shortName: "Ethereum",
   sablierLockup: "0x7C01AA3783577E15fD7e272443D44B92d5b21056",
-  usdc: "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48",
-  usdcDecimals: 6,
+  tokens: [
+    { symbol: "USDC", address: "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48", decimals: 6 },
+    {
+      symbol: "USDT",
+      address: "0xdAC17F958D2ee523a2206206994597C13D831ec7",
+      decimals: 6,
+      requiresAllowanceReset: true,
+    },
+  ],
   treasury: TREASURY_EOA,
   explorerUrl: "https://etherscan.io",
   explorerName: "Etherscan",
@@ -57,8 +76,8 @@ const BASE_DEFAULT: ChainConfig = {
   name: "Base",
   shortName: "Base",
   sablierLockup: "0xb5D78DD3276325f5FAF3106Cc4Acc56E28e0Fe3B",
-  usdc: "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
-  usdcDecimals: 6,
+  // No USDT: Tether doesn't issue on Base, only thin bridged variants.
+  tokens: [{ symbol: "USDC", address: "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913", decimals: 6 }],
   treasury: TREASURY_EOA,
   explorerUrl: "https://basescan.org",
   explorerName: "BaseScan",
@@ -75,8 +94,16 @@ const ARBITRUM_DEFAULT: ChainConfig = {
   name: "Arbitrum One",
   shortName: "Arbitrum",
   sablierLockup: "0x467D5Bf8Cfa1a5f99328fBdCb9C751c78934b725",
-  usdc: "0xaf88d065e77c8cC2239327C5EDb3A432268e5831", // native USDC, not USDC.e
-  usdcDecimals: 6,
+  tokens: [
+    // native USDC, not USDC.e
+    { symbol: "USDC", address: "0xaf88d065e77c8cC2239327C5EDb3A432268e5831", decimals: 6 },
+    {
+      symbol: "USDT",
+      address: "0xFd086bC7CD5C481DCC9C85ebE478A1C0b69FCbb9",
+      decimals: 6,
+      note: "On Arbitrum, USDT is USDT0, Tether's cross-chain USDT. Your wallet may show it as USD₮0.",
+    },
+  ],
   treasury: TREASURY_EOA,
   explorerUrl: "https://arbiscan.io",
   explorerName: "Arbiscan",
@@ -93,8 +120,12 @@ const OPTIMISM_DEFAULT: ChainConfig = {
   name: "Optimism",
   shortName: "Optimism",
   sablierLockup: "0x822e9c4852E978104d82F0f785bFA663c2b700c1",
-  usdc: "0x0b2C639c533813f4Aa9D7837CAf62653d097Ff85", // native USDC
-  usdcDecimals: 6,
+  // No USDT: two unrelated USDT contracts (USD₮0 and the legacy bridged
+  // one) split the supply, and picking either strands holders of the other.
+  tokens: [
+    // native USDC
+    { symbol: "USDC", address: "0x0b2C639c533813f4Aa9D7837CAf62653d097Ff85", decimals: 6 },
+  ],
   treasury: TREASURY_EOA,
   explorerUrl: "https://optimistic.etherscan.io",
   explorerName: "Optimistic Etherscan",
@@ -111,8 +142,16 @@ const POLYGON_DEFAULT: ChainConfig = {
   name: "Polygon",
   shortName: "Polygon",
   sablierLockup: "0xE0BFe071Da104e571298f8b6e0fcE44C512C1Ff4",
-  usdc: "0x3c499c542cEF5E3811e1192ce70d8cC03d5c3359", // native USDC, not USDC.e
-  usdcDecimals: 6,
+  tokens: [
+    // native USDC, not USDC.e
+    { symbol: "USDC", address: "0x3c499c542cEF5E3811e1192ce70d8cC03d5c3359", decimals: 6 },
+    {
+      symbol: "USDT",
+      address: "0xc2132D05D31c914a87C6611C10748AEb04B58e8F",
+      decimals: 6,
+      note: "On Polygon, USDT is USDT0, Tether's cross-chain USDT.",
+    },
+  ],
   treasury: TREASURY_EOA,
   explorerUrl: "https://polygonscan.com",
   explorerName: "PolygonScan",
@@ -128,8 +167,10 @@ const AVALANCHE_DEFAULT: ChainConfig = {
   name: "Avalanche",
   shortName: "Avalanche",
   sablierLockup: "0x3C81BBBe72EF8eF3fb1D19B0bd6310Ad0dd27E82",
-  usdc: "0xB97EF9Ef8734C71904D8002F8b6Bc66Dd9c48a6E",
-  usdcDecimals: 6,
+  tokens: [
+    { symbol: "USDC", address: "0xB97EF9Ef8734C71904D8002F8b6Bc66Dd9c48a6E", decimals: 6 },
+    { symbol: "USDT", address: "0x9702230A8Ea53601f5cD2dc00fDBc13d4dF4A8c7", decimals: 6 },
+  ],
   treasury: TREASURY_EOA,
   explorerUrl: "https://snowtrace.io",
   explorerName: "Snowtrace",
@@ -140,17 +181,29 @@ const AVALANCHE_DEFAULT: ChainConfig = {
   isTestnet: false,
 };
 
-// BNB Smart Chain — note that "USDC" here is Binance-Peg (18 decimals, not 6).
-// Circle does not issue native USDC on BNB Chain. The token is custodied by
-// Binance and bridged. We support it for utility (casino degens cash out here)
-// but disclose the distinction in the UI via usdcNote.
+// BNB Smart Chain — "USDC" and "USDT" here are Binance-Peg (18 decimals, not 6).
+// Circle does not issue native USDC on BNB Chain. The tokens are custodied by
+// Binance and bridged. We support them for utility (casino degens cash out
+// here) but disclose the distinction in the UI via each token's note.
 const BSC_DEFAULT: ChainConfig = {
   chainId: 56,
   name: "BNB Chain",
   shortName: "BNB",
   sablierLockup: "0x6E0baD2c077d699841F1929b45bfb93FAfBEd395",
-  usdc: "0x8AC76a51cc950d9822D68b83fE1Ad97B32Cd580d", // Binance-Peg USDC
-  usdcDecimals: 18, // not 6 — sharp edge
+  tokens: [
+    {
+      symbol: "USDC",
+      address: "0x8AC76a51cc950d9822D68b83fE1Ad97B32Cd580d", // Binance-Peg USDC
+      decimals: 18, // not 6 — sharp edge
+      note: "On BNB Chain, USDC is Binance-Peg (custodied by Binance, 18 decimals).",
+    },
+    {
+      symbol: "USDT",
+      address: "0x55d398326f99059fF775485246999027B3197955", // Binance-Peg USDT
+      decimals: 18,
+      note: "On BNB Chain, USDT is Binance-Peg (custodied by Binance, 18 decimals).",
+    },
+  ],
   treasury: TREASURY_EOA,
   explorerUrl: "https://bscscan.com",
   explorerName: "BscScan",
@@ -160,7 +213,6 @@ const BSC_DEFAULT: ChainConfig = {
     "https://56.rpc.thirdweb.com",
   ],
   isTestnet: false,
-  usdcNote: "On BNB Chain, USDC is Binance-Peg (custodied by Binance, 18 decimals).",
 };
 
 const BASE_SEPOLIA_DEFAULT: ChainConfig = {
@@ -168,8 +220,7 @@ const BASE_SEPOLIA_DEFAULT: ChainConfig = {
   name: "Base Sepolia",
   shortName: "Base Sepolia",
   sablierLockup: "0xa4777CA525d43a7aF55D45b11b430606d7416f8d",
-  usdc: "0x54C0f145D70ca4792e695697B6498552F1EC0009",
-  usdcDecimals: 6,
+  tokens: [{ symbol: "USDC", address: "0x54C0f145D70ca4792e695697B6498552F1EC0009", decimals: 6 }],
   treasury: ZERO_ADDRESS,
   explorerUrl: "https://sepolia.basescan.org",
   explorerName: "Base Sepolia BaseScan",
@@ -224,6 +275,21 @@ export function parseRpcOverrides(raw: string | undefined): Record<number, strin
 
 const RPC_OVERRIDES = parseRpcOverrides(process.env.NEXT_PUBLIC_RPC_URLS);
 
+function withUsdcOverride(tokens: ChainConfig["tokens"]): ChainConfig["tokens"] {
+  const override = process.env.NEXT_PUBLIC_USDC_ADDRESS as Address | undefined;
+  if (!override) return tokens;
+  const swap = (t: DepositToken): DepositToken =>
+    t.symbol === "USDC" ? { ...t, address: override } : t;
+  const [first, ...rest] = tokens;
+  return [swap(first), ...rest.map(swap)];
+}
+
+/** The deposit token at `address` on `chain`, or null if /create never locks it. */
+export function findDepositToken(chain: ChainConfig, address: Address): DepositToken | null {
+  const want = address.toLowerCase();
+  return chain.tokens.find((t) => t.address.toLowerCase() === want) ?? null;
+}
+
 // RPC overrides apply to any chain. Address overrides only apply to the
 // current deployment's default chain — kept for testnet staging flexibility;
 // new chains should put addresses in code.
@@ -236,7 +302,7 @@ function withEnvOverrides(cfg: ChainConfig): ChainConfig {
   return {
     ...withRpc,
     sablierLockup: (process.env.NEXT_PUBLIC_SABLIER_LOCKUP as Address) || cfg.sablierLockup,
-    usdc: (process.env.NEXT_PUBLIC_USDC_ADDRESS as Address) || cfg.usdc,
+    tokens: withUsdcOverride(cfg.tokens),
     treasury: (process.env.NEXT_PUBLIC_TREASURY_ADDRESS as Address) || cfg.treasury,
   };
 }

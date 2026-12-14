@@ -1,6 +1,6 @@
 import { type Address, type PublicClient, isAddressEqual } from "viem";
 import { sablierLockupAbi } from "@/config/abis";
-import { type ChainConfig } from "@/config/chains";
+import { type ChainConfig, findDepositToken } from "@/config/chains";
 import { retryWithBackoff } from "./retry";
 
 // Sablier's Envio indexer — one endpoint for every chain, no API key. It
@@ -13,6 +13,9 @@ export const SABLIER_INDEXER_URL = "https://indexer.hyperindex.xyz/53b7e25/v1/gr
 export type StreamRecord = {
   chainId: number;
   tokenId: bigint;
+  /** The deposit token, always one of the chain's `tokens` — streams in any
+   *  other token never came from /create and are dropped at discovery. */
+  token: Address;
   deposited: bigint;
   withdrawn: bigint;
   startTime: number;
@@ -52,6 +55,7 @@ const STREAMS_QUERY = `query RipGuardVaults($recipient: String!, $chainIds: [num
     chainId
     contract
     tokenId
+    asset { address }
     depositAmount
     withdrawnAmount
     startTime
@@ -96,6 +100,11 @@ function parseRow(row: unknown, status: number): ParsedRow {
     stream: {
       chainId,
       tokenId: asBigInt(r.tokenId, "tokenId", status),
+      token: asLowerHex(
+        (r.asset as Record<string, unknown> | null | undefined)?.address,
+        "asset.address",
+        status,
+      ) as Address,
       deposited: asBigInt(r.depositAmount, "depositAmount", status),
       withdrawn: asBigInt(r.withdrawnAmount, "withdrawnAmount", status),
       startTime: asSeconds(r.startTime, "startTime", status),
@@ -121,6 +130,7 @@ export async function fetchIndexedStreams(
   fetchImpl: typeof fetch = fetch,
 ): Promise<StreamRecord[]> {
   const lockupByChain = new Map(chains.map((c) => [c.chainId, c.sablierLockup.toLowerCase()]));
+  const chainById = new Map(chains.map((c) => [c.chainId, c]));
 
   let res: Response;
   try {
@@ -166,6 +176,10 @@ export async function fetchIndexedStreams(
     // stream on another Sablier deployment that happens to share a chain
     // could slip through — and it would render with the wrong claim target.
     if (lockupByChain.get(stream.chainId) !== contract) continue;
+    // Any Sablier stream to this wallet comes back, including ones in tokens
+    // RipGuard never locks. Without a known token we can't format the amount.
+    const chain = chainById.get(stream.chainId);
+    if (!chain || !findDepositToken(chain, stream.token)) continue;
     streams.push(stream);
   }
   return streams;
@@ -276,6 +290,7 @@ const STREAM_READS = [
   "getCliffTime",
   "getDepositedAmount",
   "getWithdrawnAmount",
+  "getUnderlyingToken",
 ] as const;
 
 /**
@@ -305,7 +320,7 @@ export async function readStreamsOnChain(
   const streams: StreamRecord[] = [];
   ids.forEach((id, i) => {
     const base = i * STREAM_READS.length;
-    const [ownerRes, start, end, cliff, deposited, withdrawn] = results.slice(
+    const [ownerRes, start, end, cliff, deposited, withdrawn, token] = results.slice(
       base,
       base + STREAM_READS.length,
     );
@@ -313,14 +328,18 @@ export async function readStreamsOnChain(
     if (ownerRes.status !== "success") return;
     if (!isAddressEqual(ownerRes.result as Address, owner)) return;
 
-    for (const r of [start, end, cliff, deposited, withdrawn]) {
+    for (const r of [start, end, cliff, deposited, withdrawn, token]) {
       if (r.status !== "success") {
         throw new Error(`On-chain read failed for stream #${id}: ${r.error?.message ?? "unknown"}`);
       }
     }
+    // Same rule as the indexer path: only tokens /create locks.
+    const depositToken = findDepositToken(chain, token.result as Address);
+    if (!depositToken) return;
     streams.push({
       chainId: chain.chainId,
       tokenId: id,
+      token: depositToken.address.toLowerCase() as Address,
       deposited: deposited.result as bigint,
       withdrawn: withdrawn.result as bigint,
       startTime: Number(start.result),

@@ -19,7 +19,12 @@ import {
   brokerFeeForTreasury,
   brokerFeePctString,
 } from "@/config/contracts";
-import { CHAINS, getChainConfig, isSupportedDeploymentChain, DEFAULT_CHAIN_ID } from "@/config/chains";
+import {
+  CHAINS,
+  getChainConfig,
+  isSupportedDeploymentChain,
+  DEFAULT_CHAIN_ID,
+} from "@/config/chains";
 import { erc20Abi, sablierLockupAbi, testUsdcAbi } from "@/config/abis";
 import { ShareCard } from "@/components/ShareCard";
 import { formatTokenAmount } from "@/lib/format";
@@ -226,12 +231,10 @@ function CreateLockInner() {
   const {
     name: chainName,
     sablierLockup,
-    usdc: usdcAddress,
-    usdcDecimals,
+    tokens,
     treasury,
     explorerUrl,
     explorerName,
-    usdcNote,
   } = useMemo(
     () =>
       getChainConfig(
@@ -239,12 +242,19 @@ function CreateLockInner() {
       ),
     [chainId],
   );
+  // The picked token survives a network switch where it exists; on a chain
+  // without it (USDT on Base) the lock falls back to that chain's default.
+  const [tokenChoice, setTokenChoice] = useState(
+    () => searchParams.get("token")?.toUpperCase() ?? "USDC",
+  );
+  const token = tokens.find((t) => t.symbol === tokenChoice) ?? tokens[0];
+  const { address: tokenAddress, decimals: tokenDecimals, symbol: tokenSymbol } = token;
   const brokerFee = brokerFeeForTreasury(treasury);
   const brokerFeePct = brokerFeePctString(brokerFee);
-  // 1 USDC minimum, scaled to the chain's decimals (6 on most, 18 on BNB).
-  const minDeposit = BigInt(10) ** BigInt(usdcDecimals);
+  // 1-token minimum, scaled to the token's decimals (6 on most, 18 on BNB).
+  const minDeposit = BigInt(10) ** BigInt(tokenDecimals);
 
-  const amountParam = parseAmountParam(searchParams.get("amount"), usdcDecimals);
+  const amountParam = parseAmountParam(searchParams.get("amount"), tokenDecimals);
 
   const { toast } = useToast();
 
@@ -287,7 +297,7 @@ function CreateLockInner() {
   const [isPrimingLock, setIsPrimingLock] = useState(false);
 
   // Guards against double-firing writeContract calls. `approveInFlightRef`
-  // blocks rapid double-clicks on the Approve USDC button. `lockInFlightRef`
+  // blocks rapid double-clicks on the Approve button. `lockInFlightRef`
   // blocks rapid double-clicks on the Lock it in button. `autoLockFiredRef`
   // ensures the approve->lock auto-progress effect only fires once per flow.
   const approveInFlightRef = useRef(false);
@@ -421,11 +431,11 @@ function CreateLockInner() {
     try {
       const trimmed = amountInput.trim();
       if (!trimmed || parseFloat(trimmed) <= 0) return BigInt(0);
-      return parseUnits(trimmed, usdcDecimals);
+      return parseUnits(trimmed, tokenDecimals);
     } catch {
       return BigInt(0);
     }
-  }, [amountInput, usdcDecimals]);
+  }, [amountInput, tokenDecimals]);
 
   const fee = useMemo(() => computeFee(depositAmount, brokerFee), [depositAmount, brokerFee]);
   const totalAmount = depositAmount + fee;
@@ -452,22 +462,22 @@ function CreateLockInner() {
     [schedule, totalAmount, brokerFee],
   );
 
-  // Read USDC allowance
+  // Read the token allowance
   const { data: allowance, refetch: refetchAllowance } = useReadContract({
-    address: usdcAddress,
+    address: tokenAddress,
     abi: erc20Abi,
     functionName: "allowance",
     args: [address as Address, sablierLockup],
     query: { enabled: isConnected && !!address },
   });
 
-  // Read USDC balance
+  // Read the token balance
   const {
     data: balance,
     refetch: refetchBalance,
     isError: isBalanceError,
   } = useReadContract({
-    address: usdcAddress,
+    address: tokenAddress,
     abi: erc20Abi,
     functionName: "balanceOf",
     args: [address as Address],
@@ -478,6 +488,53 @@ function CreateLockInner() {
     allowance !== undefined && allowance >= totalAmount && totalAmount > 0;
   const hasEnoughBalance =
     balance !== undefined && balance >= totalAmount && totalAmount > 0;
+
+  // Tether on Ethereum reverts approve(max) while a partial allowance is
+  // outstanding — e.g. from an earlier exact-amount approve in Sablier's own
+  // app. That allowance has to go to 0 first, as its own signature.
+  const {
+    writeContract: writeAllowanceReset,
+    data: allowanceResetTxHash,
+    isPending: isAllowanceResetting,
+    isError: isAllowanceResetError,
+    error: allowanceResetError,
+    reset: resetAllowanceResetWrite,
+  } = useWriteContract();
+  const { isLoading: isAllowanceResetConfirming, isSuccess: isAllowanceResetConfirmed } =
+    useWaitForTransactionReceipt({ hash: allowanceResetTxHash });
+  const needsAllowanceReset =
+    token.requiresAllowanceReset === true &&
+    allowance !== undefined &&
+    allowance > BigInt(0) &&
+    !hasEnoughAllowance &&
+    // The refetched allowance can lag the confirmed reset by a block; trust
+    // the receipt so the user isn't asked to reset twice.
+    !isAllowanceResetConfirmed;
+
+  const handleAllowanceReset = useCallback(() => {
+    writeAllowanceReset({
+      address: tokenAddress,
+      abi: erc20Abi,
+      functionName: "approve",
+      args: [sablierLockup, BigInt(0)],
+    });
+  }, [writeAllowanceReset, tokenAddress, sablierLockup]);
+
+  useEffect(() => {
+    if (!isAllowanceResetConfirmed) return;
+    refetchAllowance();
+    toast(`Old ${tokenSymbol} approval cleared. Approve the lock next.`, "success");
+  }, [isAllowanceResetConfirmed, refetchAllowance, toast, tokenSymbol]);
+
+  useEffect(() => {
+    if (!isAllowanceResetError) return;
+    toast(
+      isUserRejection(allowanceResetError)
+        ? "You rejected the approval reset."
+        : extractErrorReason(allowanceResetError),
+      "error",
+    );
+  }, [isAllowanceResetError, allowanceResetError, toast]);
 
   // Approve tx
   const {
@@ -524,7 +581,8 @@ function CreateLockInner() {
     // flow can't trigger the success effect on the next flow's first render.
     resetApproveWrite();
     resetLockWrite();
-  }, [clearPrimingTimeout, resetApproveWrite, resetLockWrite]);
+    resetAllowanceResetWrite();
+  }, [clearPrimingTimeout, resetApproveWrite, resetLockWrite, resetAllowanceResetWrite]);
 
   // Testnet faucet
   const {
@@ -564,14 +622,14 @@ function CreateLockInner() {
     resetApproveWrite();
     setStep("approve");
     writeApprove({
-      address: usdcAddress,
+      address: tokenAddress,
       abi: erc20Abi,
       functionName: "approve",
       // Infinite allowance so future locks skip the approve step entirely.
       // Users can still manually edit the cap down in MetaMask at sign time.
       args: [sablierLockup, MAX_UINT256],
     });
-  }, [writeApprove, address, resetApproveWrite, usdcAddress, sablierLockup]);
+  }, [writeApprove, address, resetApproveWrite, tokenAddress, sablierLockup]);
 
   // The single place lock txs are written. Both entry points (direct Lock
   // click and the approve→lock auto-progress) call this so the LL/LT
@@ -582,7 +640,7 @@ function CreateLockInner() {
       sender: address as Address,
       recipient: address as Address,
       totalAmount,
-      token: usdcAddress,
+      token: tokenAddress,
       cancelable: false,
       transferable: false,
       shape: "RipGuard",
@@ -619,7 +677,7 @@ function CreateLockInner() {
     unlockCliff,
     address,
     sablierLockup,
-    usdcAddress,
+    tokenAddress,
     treasury,
     brokerFee,
   ]);
@@ -636,7 +694,7 @@ function CreateLockInner() {
 
   // Auto-advance from approve to lock after approval confirms. We skip
   // re-opening the confirm dialog because (a) the user already consented
-  // when they clicked Approve USDC, and (b) bouncing through the dialog
+  // when they clicked Approve, and (b) bouncing through the dialog
   // caused a timing race where hasEnoughAllowance could be stale against
   // the just-refetched allowance state, triggering a second spurious
   // approve popup in the wallet.
@@ -668,8 +726,8 @@ function CreateLockInner() {
     // a new writeLock, so the post-confirm success effect doesn't trip on
     // leftover isSuccess/lockTxHash from a previous lock flow.
     resetLockWrite();
-    toast("USDC approved. Locking in…", "success");
-    trackLockApproved(Number(formatUnits(totalAmount, usdcDecimals)));
+    toast(`${tokenSymbol} approved. Locking in…`, "success");
+    trackLockApproved(Number(formatUnits(totalAmount, tokenDecimals)));
     setStep("lock");
     setIsPrimingLock(true);
 
@@ -693,7 +751,8 @@ function CreateLockInner() {
     refetchAllowance,
     resetLockWrite,
     toast,
-    usdcDecimals,
+    tokenDecimals,
+    tokenSymbol,
   ]);
 
   useEffect(() => {
@@ -706,7 +765,7 @@ function CreateLockInner() {
       });
       trackLockCreated({
         schedule: schedule.label,
-        amountUsd: Number(formatUnits(depositAmount, usdcDecimals)),
+        amountUsd: Number(formatUnits(depositAmount, tokenDecimals)),
         cliffSeconds: schedule.cliffSeconds,
         totalSeconds: schedule.totalSeconds,
       });
@@ -739,7 +798,7 @@ function CreateLockInner() {
     sablierLockup,
     explorerUrl,
     explorerName,
-    usdcDecimals,
+    tokenDecimals,
   ]);
 
   // Reset step if user rejects wallet prompt or tx fails
@@ -755,9 +814,9 @@ function CreateLockInner() {
       } else {
         toast(extractErrorReason(approveError), "error");
       }
-      trackContractError({ action: "approve", error: isUserRejection(approveError) ? "User rejected" : extractErrorReason(approveError), contract: "USDC" });
+      trackContractError({ action: "approve", error: isUserRejection(approveError) ? "User rejected" : extractErrorReason(approveError), contract: tokenSymbol });
     }
-  }, [isApproveError, approveError, step, toast, refetchAllowance, refetchBalance]);
+  }, [isApproveError, approveError, step, toast, refetchAllowance, refetchBalance, tokenSymbol]);
 
   useEffect(() => {
     if (isLockError && step === "lock") {
@@ -847,7 +906,8 @@ function CreateLockInner() {
               streamId={parseStreamIdFromReceipt(lockReceipt, sablierLockup)}
               depositAmount={depositAmount}
               schedule={schedule}
-              usdcDecimals={usdcDecimals}
+              tokenDecimals={tokenDecimals}
+              tokenSymbol={tokenSymbol}
               sablierAddress={sablierLockup}
               explorerUrl={explorerUrl}
               explorerName={explorerName}
@@ -880,17 +940,47 @@ function CreateLockInner() {
                 {/* Amount Input — first so the calculator reacts to it */}
                 <section className="space-y-4">
                   <SectionLabel index="01">Amount</SectionLabel>
+                  {tokens.length > 1 && (
+                    <div role="radiogroup" aria-label="Token to lock" className="flex flex-wrap gap-2">
+                      {tokens.map((t) => {
+                        const active = t.symbol === tokenSymbol;
+                        return (
+                          <button
+                            key={t.symbol}
+                            type="button"
+                            role="radio"
+                            aria-checked={active}
+                            disabled={isFormLocked}
+                            onClick={() => {
+                              setTokenChoice(t.symbol);
+                              setStep("schedule");
+                            }}
+                            className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-[13px] tracking-wide rounded-full border transition-colors min-h-[2.5rem] ${
+                              active
+                                ? "border-cyan/60 bg-cyan/10 text-cyan"
+                                : "border-line bg-surface text-muted cursor-pointer hover:border-cyan/50 hover:text-cyan hover:bg-surface-strong"
+                            } ${isFormLocked ? "opacity-50 cursor-not-allowed" : ""}`}
+                          >
+                            {active && (
+                              <span aria-hidden className="w-1.5 h-1.5 rounded-full bg-cyan glow-cyan" />
+                            )}
+                            {t.symbol}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
                   <div className="relative">
                     <input
                       type="text"
                       inputMode="decimal"
-                      aria-label="Amount in USDC"
+                      aria-label={`Amount in ${tokenSymbol}`}
                       placeholder="0.00"
                       value={amountInput}
                       disabled={isFormLocked}
                       onChange={(e) => {
                         const v = e.target.value;
-                        if (parseAmountParam(v, usdcDecimals) || v === "") {
+                        if (parseAmountParam(v, tokenDecimals) || v === "") {
                           setAmountInput(v);
                           setStep("schedule");
                         }
@@ -898,7 +988,7 @@ function CreateLockInner() {
                       className={`w-full bg-surface border border-line rounded-lg px-5 py-5 text-3xl font-display tabular tracking-tight focus:outline-none focus-visible:outline-2 focus-visible:outline-cyan focus-visible:outline-offset-2 focus:border-cyan/50 transition-colors pr-20 ${isFormLocked ? "opacity-50 cursor-not-allowed" : ""}`}
                     />
                     <span className="absolute right-5 top-1/2 -translate-y-1/2 text-subtle text-sm font-semibold tracking-wider">
-                      USDC
+                      {tokenSymbol}
                     </span>
                   </div>
                   {isConnected && balance === undefined && !isBalanceError && (
@@ -920,13 +1010,13 @@ function CreateLockInner() {
                   {isConnected && balance !== undefined && (
                     <div className="flex items-center justify-between text-xs text-faint tabular">
                       <span>
-                        Balance: {formatUnits(balance, usdcDecimals)} USDC
+                        Balance: {formatUnits(balance, tokenDecimals)} {tokenSymbol}
                       </span>
                       <button
                         disabled={isFormLocked || balance === BigInt(0)}
                         onClick={() => {
                           const maxDeposit = computeMaxDeposit(balance, brokerFee);
-                          setAmountInput(formatUnits(maxDeposit, usdcDecimals));
+                          setAmountInput(formatUnits(maxDeposit, tokenDecimals));
                           setStep("schedule");
                         }}
                         className={`inline-flex items-center min-h-[2.75rem] px-2 -my-2 -mr-2 text-muted hover:text-cyan underline transition-colors ${isFormLocked || balance === BigInt(0) ? "opacity-50 cursor-not-allowed" : ""}`}
@@ -938,26 +1028,26 @@ function CreateLockInner() {
                   )}
                   {isConnected && depositAmount > 0 && !meetsMinimum && (
                     <p className="text-xs text-danger">
-                      Minimum lock is 1 USDC. Start with $5 if this is your first one.
+                      Minimum lock is 1 {tokenSymbol}. Start with $5 if this is your first one.
                     </p>
                   )}
                   {isConnected && balance !== undefined && !hasEnoughBalance && depositAmount > 0 && meetsMinimum && (
                     <p className="text-xs text-danger">
                       Not enough in the wallet. You have{" "}
-                      {formatUnits(balance, usdcDecimals)} USDC, need{" "}
-                      {formatUnits(totalAmount, usdcDecimals)} USDC (incl. {brokerFeePct} fee).
+                      {formatUnits(balance, tokenDecimals)} {tokenSymbol}, need{" "}
+                      {formatUnits(totalAmount, tokenDecimals)} {tokenSymbol} (incl. {brokerFeePct} fee).
                     </p>
                   )}
-                  {usdcNote && (
+                  {token.note && (
                     <p className="text-xs text-faint leading-relaxed">
-                      {usdcNote}
+                      {token.note}
                     </p>
                   )}
                   {IS_TESTNET && isConnected && (
                     <button
                       onClick={() =>
                         writeFaucet({
-                          address: usdcAddress,
+                          address: tokenAddress,
                           abi: testUsdcAbi,
                           functionName: "faucet",
                         })
@@ -1293,7 +1383,8 @@ function CreateLockInner() {
                       targetMs={schedule.targetMs}
                       dropCount={schedule.dropCount}
                       depositAmount={depositAmount}
-                      usdcDecimals={usdcDecimals}
+                      tokenDecimals={tokenDecimals}
+                      tokenSymbol={tokenSymbol}
                     />
                     {!schedule.isLumpSum && (
                       <VestingCalculator
@@ -1302,7 +1393,7 @@ function CreateLockInner() {
                         cliffSeconds={schedule.cliffSeconds}
                         intervalSeconds={intervalSeconds}
                         strict={schedule.kind === "strict"}
-                        usdcDecimals={usdcDecimals}
+                        tokenDecimals={tokenDecimals}
                       />
                     )}
                   </section>
@@ -1313,17 +1404,17 @@ function CreateLockInner() {
                   <section className="border border-line rounded-lg p-5 space-y-2.5 text-sm tabular">
                     <div className="flex justify-between">
                       <span className="text-muted">Lock amount</span>
-                      <span className="text-foreground">{formatUnits(depositAmount, usdcDecimals)} USDC</span>
+                      <span className="text-foreground">{formatUnits(depositAmount, tokenDecimals)} {tokenSymbol}</span>
                     </div>
                     <div className="flex justify-between">
                       <span className="text-muted">
                         Lock fee {brokerFee > BigInt(0) ? `(${brokerFeePct})` : IS_TESTNET ? "(disabled on testnet)" : "(waived)"}
                       </span>
-                      <span className="text-foreground">{formatUnits(fee, usdcDecimals)} USDC</span>
+                      <span className="text-foreground">{formatUnits(fee, tokenDecimals)} {tokenSymbol}</span>
                     </div>
                     <div className="flex justify-between font-semibold border-t border-line pt-3 mt-1">
                       <span>Total from wallet</span>
-                      <span>{formatUnits(totalAmount, usdcDecimals)} USDC</span>
+                      <span>{formatUnits(totalAmount, tokenDecimals)} {tokenSymbol}</span>
                     </div>
                   </section>
                 )}
@@ -1351,7 +1442,7 @@ function CreateLockInner() {
                           {depositAmount === BigInt(0)
                             ? "Enter an amount"
                             : !meetsMinimum
-                              ? "Minimum 1 USDC"
+                              ? `Minimum 1 ${tokenSymbol}`
                               : !hasEnoughBalance
                                 ? "Not enough in the wallet"
                                 : selectedPreset === "custom" &&
@@ -1370,7 +1461,7 @@ function CreateLockInner() {
                         ? "Confirm in wallet…"
                         : isApproveConfirming
                           ? "Waiting for confirmation…"
-                          : "Approving USDC…";
+                          : `Approving ${tokenSymbol}…`;
                       return (
                     <div className="flex flex-col items-center gap-3 py-4">
                       <Spinner />
@@ -1453,8 +1544,18 @@ function CreateLockInner() {
                   fee={fee}
                   totalAmount={totalAmount}
                   hasEnoughAllowance={hasEnoughAllowance}
+                  needsAllowanceReset={needsAllowanceReset}
+                  allowanceResetStatus={
+                    isAllowanceResetting
+                      ? "Confirm in wallet…"
+                      : isAllowanceResetConfirming
+                        ? "Clearing old approval…"
+                        : null
+                  }
+                  onAllowanceReset={handleAllowanceReset}
                   confirmed={confirmed}
-                  usdcDecimals={usdcDecimals}
+                  tokenDecimals={tokenDecimals}
+                  tokenSymbol={tokenSymbol}
                   brokerFee={brokerFee}
                   brokerFeePct={brokerFeePct}
                   onConfirmedChange={setConfirmed}
@@ -1481,7 +1582,7 @@ function VestingCalculator({
   cliffSeconds,
   intervalSeconds,
   strict = false,
-  usdcDecimals,
+  tokenDecimals,
 }: {
   depositAmount: bigint;
   totalSeconds: number;
@@ -1489,12 +1590,12 @@ function VestingCalculator({
   intervalSeconds: number;
   /** Strict payouts: the rows below are enforced tranches, not synthetic checkpoints. */
   strict?: boolean;
-  usdcDecimals: number;
+  tokenDecimals: number;
 }) {
   const vestSeconds = totalSeconds - cliffSeconds;
   const totalIntervals = vestSeconds > 0 ? Math.floor(vestSeconds / intervalSeconds) : 0;
   const perInterval = totalIntervals > 0
-    ? Number(formatUnits(depositAmount, usdcDecimals)) / totalIntervals
+    ? Number(formatUnits(depositAmount, tokenDecimals)) / totalIntervals
     : 0;
   const intervalLabel = ALL_INTERVALS.find((i) => i.seconds === intervalSeconds)?.label ?? formatDuration(intervalSeconds);
   const pctPerInterval = totalIntervals > 0 ? (100 / totalIntervals) : 0;
@@ -1557,7 +1658,8 @@ function TimelinePreview({
   targetMs,
   dropCount,
   depositAmount,
-  usdcDecimals,
+  tokenDecimals,
+  tokenSymbol,
 }: {
   kind: ScheduleKind;
   cliffSeconds: number;
@@ -1566,7 +1668,8 @@ function TimelinePreview({
   targetMs: number | null;
   dropCount: number;
   depositAmount: bigint;
-  usdcDecimals: number;
+  tokenDecimals: number;
+  tokenSymbol: string;
 }) {
   const cliffPct = totalSeconds > 0 ? (cliffSeconds / totalSeconds) * 100 : 0;
   // Lock-until is a pure wait — show the bar fully filled with the "wait"
@@ -1611,30 +1714,30 @@ function TimelinePreview({
       <p className="text-xs text-muted leading-relaxed">
         {kind === "strict" ? (
           <>
-            {formatUnits(depositAmount, usdcDecimals)} USDC lands in{" "}
+            {formatUnits(depositAmount, tokenDecimals)} {tokenSymbol} lands in{" "}
             {dropCount} equal payouts{cliffSeconds > 0 ? (
               <> after a {formatDuration(cliffSeconds)} wait</>
             ) : null}. Zero claimable between payouts.
           </>
         ) : isLockUntil ? (
           <>
-            {formatUnits(depositAmount, usdcDecimals)} USDC unlocks in one drop
+            {formatUnits(depositAmount, tokenDecimals)} {tokenSymbol} unlocks in one drop
             on {formatTargetDate(targetMs)}.
           </>
         ) : isLumpSum ? (
           <>
-            {formatUnits(depositAmount, usdcDecimals)} USDC unlocks in one drop
+            {formatUnits(depositAmount, tokenDecimals)} {tokenSymbol} unlocks in one drop
             after {formatDuration(totalSeconds)}.
           </>
         ) : cliffSeconds > 0 ? (
           <>
             Nothing for {formatDuration(cliffSeconds)}. Then{" "}
-            {formatUnits(depositAmount, usdcDecimals)} USDC drips out over{" "}
+            {formatUnits(depositAmount, tokenDecimals)} {tokenSymbol} drips out over{" "}
             {formatDuration(totalSeconds - cliffSeconds)}.
           </>
         ) : (
           <>
-            {formatUnits(depositAmount, usdcDecimals)} USDC drips out over{" "}
+            {formatUnits(depositAmount, tokenDecimals)} {tokenSymbol} drips out over{" "}
             {formatDuration(totalSeconds)}.
           </>
         )}
@@ -1649,8 +1752,12 @@ function ConfirmDialog({
   fee,
   totalAmount,
   hasEnoughAllowance,
+  needsAllowanceReset,
+  allowanceResetStatus,
+  onAllowanceReset,
   confirmed,
-  usdcDecimals,
+  tokenDecimals,
+  tokenSymbol,
   brokerFee,
   brokerFeePct,
   onConfirmedChange,
@@ -1672,8 +1779,13 @@ function ConfirmDialog({
   fee: bigint;
   totalAmount: bigint;
   hasEnoughAllowance: boolean;
+  needsAllowanceReset: boolean;
+  /** In-flight label for the reset, null when idle. */
+  allowanceResetStatus: string | null;
+  onAllowanceReset: () => void;
   confirmed: boolean;
-  usdcDecimals: number;
+  tokenDecimals: number;
+  tokenSymbol: string;
   brokerFee: bigint;
   brokerFeePct: string;
   onConfirmedChange: (v: boolean) => void;
@@ -1756,15 +1868,15 @@ function ConfirmDialog({
             </div>
             <div className="flex justify-between">
               <span className="text-muted">Lock amount</span>
-              <span className="text-foreground">{formatUnits(depositAmount, usdcDecimals)} USDC</span>
+              <span className="text-foreground">{formatUnits(depositAmount, tokenDecimals)} {tokenSymbol}</span>
             </div>
             <div className="flex justify-between">
               <span className="text-muted">Lock fee {brokerFee > BigInt(0) ? `(${brokerFeePct})` : IS_TESTNET ? "(disabled on testnet)" : "(waived)"}</span>
-              <span className="text-foreground">{formatUnits(fee, usdcDecimals)} USDC</span>
+              <span className="text-foreground">{formatUnits(fee, tokenDecimals)} {tokenSymbol}</span>
             </div>
             <div className="flex justify-between font-semibold border-t border-line pt-3 mt-1">
               <span>Total from wallet</span>
-              <span>{formatUnits(totalAmount, usdcDecimals)} USDC</span>
+              <span>{formatUnits(totalAmount, tokenDecimals)} {tokenSymbol}</span>
             </div>
             {schedule.kind === "strict" ? (
               <>
@@ -1811,6 +1923,14 @@ function ConfirmDialog({
             undo. The degen in the middle is going to beg. The answer is no.
           </div>
 
+          {needsAllowanceReset && (
+            <div className="bg-warning/10 border border-warning/25 rounded-lg p-4 text-sm text-warning leading-relaxed">
+              {tokenSymbol} on Ethereum won&apos;t take a new approval while an
+              old partial one to Sablier is still open. Clear it first. One
+              extra signature, only this once.
+            </div>
+          )}
+
           <label className="flex items-start gap-3 cursor-pointer">
             <input
               type="checkbox"
@@ -1831,13 +1951,21 @@ function ConfirmDialog({
           >
             Cancel
           </button>
-          {!hasEnoughAllowance ? (
+          {needsAllowanceReset ? (
+            <button
+              onClick={onAllowanceReset}
+              disabled={!confirmed || allowanceResetStatus !== null}
+              className="btn-primary flex-1 disabled:opacity-30 disabled:cursor-not-allowed"
+            >
+              {allowanceResetStatus ?? `Clear old ${tokenSymbol} approval`}
+            </button>
+          ) : !hasEnoughAllowance ? (
             <button
               onClick={onApprove}
               disabled={!confirmed}
               className="btn-primary flex-1 disabled:opacity-30 disabled:cursor-not-allowed"
             >
-              Approve USDC
+              Approve {tokenSymbol}
             </button>
           ) : (
             <button
@@ -1859,7 +1987,8 @@ function SuccessView({
   streamId,
   depositAmount,
   schedule,
-  usdcDecimals,
+  tokenDecimals,
+  tokenSymbol,
   sablierAddress,
   explorerUrl,
   explorerName,
@@ -1879,7 +2008,8 @@ function SuccessView({
     intervalSeconds: number;
     dropCount: number;
   };
-  usdcDecimals: number;
+  tokenDecimals: number;
+  tokenSymbol: string;
   sablierAddress: Address;
   explorerUrl: string;
   explorerName: string;
@@ -1967,7 +2097,8 @@ function SuccessView({
 
       <ShareCard
         streamId={streamId}
-        amountLocked={formatTokenAmount(depositAmount, usdcDecimals)}
+        amountLocked={formatTokenAmount(depositAmount, tokenDecimals)}
+        tokenSymbol={tokenSymbol}
         scheduleType={schedule.label}
         endDate={endDate}
         nextUnlock={nextUnlock}

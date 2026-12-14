@@ -58,9 +58,9 @@ export function extractErrorReason(error: Error | null): string {
 
   // ERC-20 common reverts embedded in message
   if (msg.includes("ERC20: transfer amount exceeds balance"))
-    return "Insufficient USDC balance.";
+    return "Not enough tokens in the wallet.";
   if (msg.includes("ERC20: insufficient allowance"))
-    return "USDC approval insufficient.";
+    return "Token approval is too low. Approve again.";
 
   // Generic fallback — keep first sentence so we don't dump a stack
   // trace into a toast.
