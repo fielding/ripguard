@@ -8,6 +8,7 @@ import { parseUnits, formatUnits, keccak256, toHex, type Address, type Transacti
 import {
   useAccount,
   useChainId,
+  useBalance,
   useReadContract,
   useWriteContract,
   useWaitForTransactionReceipt,
@@ -489,6 +490,23 @@ function CreateLockInner() {
   const hasEnoughBalance =
     balance !== undefined && balance >= totalAmount && totalAmount > 0;
 
+  // Approve and lock each cost a network fee in the chain's own coin. With
+  // none, wallets fail before signing, and Trust Wallet says only "An unknown
+  // RPC error occurred." Say it here, in words, before the wallet opens. An
+  // unread balance doesn't block: a flaky RPC must not lock people out.
+  const { data: nativeBalance } = useBalance({
+    address,
+    query: { enabled: isConnected && !!address },
+  });
+  const nativeSymbol = nativeBalance?.symbol;
+  const hasGasMoney = nativeBalance === undefined || nativeBalance.value > BigInt(0);
+  // Read by the error-toast effects. As a dependency, a network switch would
+  // re-run them and replay a stale error toast.
+  const nativeSymbolRef = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    nativeSymbolRef.current = nativeSymbol;
+  }, [nativeSymbol]);
+
   // Tether on Ethereum reverts approve(max) while a partial allowance is
   // outstanding — e.g. from an earlier exact-amount approve in Sablier's own
   // app. That allowance has to go to 0 first, as its own signature.
@@ -531,7 +549,7 @@ function CreateLockInner() {
     toast(
       isUserRejection(allowanceResetError)
         ? "You rejected the approval reset."
-        : extractErrorReason(allowanceResetError),
+        : extractErrorReason(allowanceResetError, { nativeSymbol: nativeSymbolRef.current }),
       "error",
     );
   }, [isAllowanceResetError, allowanceResetError, toast]);
@@ -608,7 +626,7 @@ function CreateLockInner() {
       if (isUserRejection(faucetError)) {
         toast("You rejected the faucet request.", "error");
       } else {
-        toast(extractErrorReason(faucetError), "error");
+        toast(extractErrorReason(faucetError, { nativeSymbol: nativeSymbolRef.current }), "error");
       }
     }
   }, [isFaucetError, faucetError, toast]);
@@ -812,9 +830,9 @@ function CreateLockInner() {
       if (isUserRejection(approveError)) {
         toast("You rejected the approval request.", "error");
       } else {
-        toast(extractErrorReason(approveError), "error");
+        toast(extractErrorReason(approveError, { nativeSymbol: nativeSymbolRef.current }), "error");
       }
-      trackContractError({ action: "approve", error: isUserRejection(approveError) ? "User rejected" : extractErrorReason(approveError), contract: tokenSymbol });
+      trackContractError({ action: "approve", error: isUserRejection(approveError) ? "User rejected" : extractErrorReason(approveError, { nativeSymbol: nativeSymbolRef.current }), contract: tokenSymbol });
     }
   }, [isApproveError, approveError, step, toast, refetchAllowance, refetchBalance, tokenSymbol]);
 
@@ -828,9 +846,9 @@ function CreateLockInner() {
       if (isUserRejection(lockError)) {
         toast("You rejected the lock request.", "error");
       } else {
-        toast(extractErrorReason(lockError), "error");
+        toast(extractErrorReason(lockError, { nativeSymbol: nativeSymbolRef.current }), "error");
       }
-      trackContractError({ action: "createLock", error: isUserRejection(lockError) ? "User rejected" : extractErrorReason(lockError), contract: "SablierLockup" });
+      trackContractError({ action: "createLock", error: isUserRejection(lockError) ? "User rejected" : extractErrorReason(lockError, { nativeSymbol: nativeSymbolRef.current }), contract: "SablierLockup" });
     }
   }, [isLockError, lockError, step, toast, refetchBalance, refetchAllowance]);
 
@@ -876,7 +894,7 @@ function CreateLockInner() {
     (schedule.kind !== "strict" || tranches !== null) &&
     isConnected;
 
-  const isValidForm = canProceed && hasEnoughBalance;
+  const isValidForm = canProceed && hasEnoughBalance && hasGasMoney;
 
   // Freeze form inputs once past the schedule step to prevent amount
   // changes during confirm/approve/lock (race condition with tx values)
@@ -1036,6 +1054,12 @@ function CreateLockInner() {
                       Not enough in the wallet. You have{" "}
                       {formatUnits(balance, tokenDecimals)} {tokenSymbol}, need{" "}
                       {formatUnits(totalAmount, tokenDecimals)} {tokenSymbol} (incl. {brokerFeePct} fee).
+                    </p>
+                  )}
+                  {isConnected && !hasGasMoney && (
+                    <p className="text-xs text-danger leading-relaxed">
+                      Your wallet has no {nativeSymbol} on {chainName}. Locking costs a
+                      small network fee paid in {nativeSymbol}. Add a little, then come back.
                     </p>
                   )}
                   {token.note && (
@@ -1445,6 +1469,8 @@ function CreateLockInner() {
                               ? `Minimum 1 ${tokenSymbol}`
                               : !hasEnoughBalance
                                 ? "Not enough in the wallet"
+                                : !hasGasMoney
+                                  ? `Add ${nativeSymbol} for network fees`
                                 : selectedPreset === "custom" &&
                                     customMode === "lockUntil" &&
                                     !lockUntilParsed

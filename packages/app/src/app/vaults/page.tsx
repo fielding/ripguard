@@ -3,10 +3,11 @@
 import { ConnectButton } from "@rainbow-me/rainbowkit";
 import Link from "next/link";
 import { Header } from "@/components/Header";
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, useRef } from "react";
 import { type Address } from "viem";
 import {
   useAccount,
+  useBalance,
   useChainId,
   usePublicClient,
   useReadContracts,
@@ -115,10 +116,13 @@ function VaultCard({
   chainName,
   sablierAddress,
   explorerUrl,
+  claimBlocked,
 }: {
   vault: VaultData;
   onClaim: (streamId: bigint) => void;
   claimingId: bigint | null;
+  /** No coin for the network fee; the page explains why once, above the list. */
+  claimBlocked: boolean;
   index: number;
   chainId: number;
   chainName: string;
@@ -269,7 +273,7 @@ function VaultCard({
         </div>
         <button
           onClick={() => onClaim(vault.streamId)}
-          disabled={!canClaim || claimingId !== null}
+          disabled={!canClaim || claimingId !== null || claimBlocked}
           className="btn-primary disabled:opacity-30 disabled:cursor-not-allowed shrink-0"
         >
           {isClaimingThis ? "Claiming…" : "Claim reload"}
@@ -358,6 +362,22 @@ function VaultDashboard() {
     isSupportedDeploymentChain(chainId, IS_TESTNET) ? chainId : DEFAULT_CHAIN_ID,
   );
   const { sablierLockup, explorerUrl, explorerName } = chainConfig;
+
+  // Claiming costs a network fee in the chain's own coin. Without any, the
+  // wallet fails before signing — Trust Wallet with only "An unknown RPC
+  // error occurred." An unread balance doesn't block claims.
+  const { data: nativeBalance } = useBalance({
+    address,
+    query: { enabled: isConnected && !!address },
+  });
+  const nativeSymbol = nativeBalance?.symbol;
+  const hasGasMoney = nativeBalance === undefined || nativeBalance.value > BigInt(0);
+  // Read by the error-toast effect; as a dependency, a network switch would
+  // replay a stale error toast.
+  const nativeSymbolRef = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    nativeSymbolRef.current = nativeSymbol;
+  }, [nativeSymbol]);
   const publicClient = usePublicClient();
   const { toast } = useToast();
 
@@ -582,7 +602,7 @@ function VaultDashboard() {
       if (isUserRejection(withdrawError)) {
         toast("You rejected the claim request.", "error");
       } else {
-        toast(extractErrorReason(withdrawError), "error");
+        toast(extractErrorReason(withdrawError, { nativeSymbol: nativeSymbolRef.current }), "error");
       }
     }
   }, [isWithdrawError, withdrawError, claimingId, refetchStreams, toast]);
@@ -804,6 +824,12 @@ function VaultDashboard() {
           </span>
         </div>
       )}
+      {!hasGasMoney && vaults.some((v) => v.claimable > BigInt(0)) && (
+        <div className="bg-warning/10 border border-warning/25 rounded-lg px-4 py-3 text-sm text-warning leading-relaxed">
+          Claiming costs a small network fee paid in {nativeSymbol}, and your wallet has
+          none on {chainConfig.name}. Add a little {nativeSymbol}, then claim.
+        </div>
+      )}
       {failedStreamCount > 0 && (
         <div className="bg-warning/10 border border-warning/25 rounded-lg px-4 py-3 text-sm text-warning flex items-center gap-3">
           <svg aria-hidden="true" className="w-4 h-4 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
@@ -831,6 +857,7 @@ function VaultDashboard() {
               chainName={chainConfig.name}
               sablierAddress={sablierLockup}
               explorerUrl={explorerUrl}
+              claimBlocked={!hasGasMoney}
             />
           </CardErrorBoundary>
         ))}
