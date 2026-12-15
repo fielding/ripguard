@@ -1,4 +1,11 @@
 import { describe, it, expect } from "vitest";
+import {
+  BaseError,
+  InsufficientFundsError,
+  TransactionExecutionError,
+  UnknownRpcError,
+} from "viem";
+import { base } from "viem/chains";
 import { isUserRejection, extractErrorReason } from "./errors";
 
 describe("isUserRejection", () => {
@@ -54,9 +61,33 @@ describe("extractErrorReason", () => {
       .toBe("Transaction would fail on-chain (out of gas or revert).");
   });
 
-  it("detects insufficient funds", () => {
-    expect(extractErrorReason(new Error("insufficient funds for gas * price + value")))
-      .toBe("Insufficient ETH for gas fees.");
+  it("detects insufficient funds and names the fee coin", () => {
+    expect(extractErrorReason(new Error("insufficient funds for gas * price + value"), { nativeSymbol: "BNB" }))
+      .toBe("Not enough BNB to pay the network fee. Add a little to your wallet and try again.");
+    expect(extractErrorReason(new Error("Insufficient balance for gas")))
+      .toBe("Not enough gas to pay the network fee. Add a little to your wallet and try again.");
+  });
+
+  it("finds insufficient funds deep in a viem error chain", () => {
+    const err = new TransactionExecutionError(
+      new InsufficientFundsError({ cause: new BaseError("whatever the node said") }),
+      { account: { address: "0x0000000000000000000000000000000000000001", type: "json-rpc" }, chain: base },
+    );
+    expect(extractErrorReason(err, { nativeSymbol: "ETH" })).toMatch(/^Not enough ETH to pay the network fee/);
+  });
+
+  it("surfaces the wallet's own words for an unknown RPC error", () => {
+    // Trust Wallet with an empty gas tank: an error code viem doesn't know.
+    const err = new UnknownRpcError(new Error("Balance too low to cover this transaction"));
+    expect(extractErrorReason(err, { nativeSymbol: "ETH" }))
+      .toBe("Your wallet returned an error: Balance too low to cover this transaction");
+  });
+
+  it("points at gas when an unknown RPC error carries no reason", () => {
+    const err = new UnknownRpcError(new Error(""));
+    expect(extractErrorReason(err, { nativeSymbol: "POL" })).toBe(
+      "Your wallet returned an error without a reason. If you have no POL for network fees, add a little and try again.",
+    );
   });
 
   it("detects ERC-20 specific errors", () => {
