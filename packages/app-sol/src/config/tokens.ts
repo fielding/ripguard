@@ -34,11 +34,47 @@ export const SOL_TOKEN: DepositToken = {
   native: true,
 };
 
+// Both stablecoins can be frozen by their issuer (each mint has a freeze
+// authority). RipGuard and Sablier cannot freeze a lock; the issuer can
+// freeze any holder's account, including a stream's. Say so where users pick
+// the token, the same way the EVM app notes USDT0 and Binance-Peg.
+const ISSUER_FREEZE_NOTE =
+  "Issued by a company that can freeze any account holding it. RipGuard and Sablier can't touch your lock; the issuer can.";
+
+// Mainnet mints, read from chain 2026-12: classic SPL Token program,
+// 6 decimals, freeze authority set.
+const USDC_MAINNET: DepositToken = {
+  symbol: "USDC",
+  mint: new PublicKey("EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"),
+  decimals: 6,
+  tokenProgram: TOKEN_PROGRAM_ID,
+  native: false,
+  note: `USDC by Circle. ${ISSUER_FREEZE_NOTE}`,
+};
+
+const USDT_MAINNET: DepositToken = {
+  symbol: "USDT",
+  mint: new PublicKey("Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB"),
+  decimals: 6,
+  tokenProgram: TOKEN_PROGRAM_ID,
+  native: false,
+  note: `USDT by Tether. ${ISSUER_FREEZE_NOTE}`,
+};
+
+// Circle's devnet USDC (faucet.circle.com). There is no canonical devnet
+// USDT, so devnet offers SOL and USDC only.
+const USDC_DEVNET: DepositToken = {
+  ...USDC_MAINNET,
+  mint: new PublicKey("4zMMC9srt5Ri5X14GAgXhaHii3GnPAEERYPJgZJDncDU"),
+};
+
 type TokenList = readonly [DepositToken, ...DepositToken[]];
 
-const TOKENS_BY_CLUSTER: Record<SolanaCluster, TokenList> = {
-  "mainnet-beta": [SOL_TOKEN],
-  devnet: [SOL_TOKEN],
+// First entry is the default selection: SOL, so existing users and links
+// behave as before.
+export const TOKENS_BY_CLUSTER: Record<SolanaCluster, TokenList> = {
+  "mainnet-beta": [SOL_TOKEN, USDC_MAINNET, USDT_MAINNET],
+  devnet: [SOL_TOKEN, USDC_DEVNET],
 };
 
 export const DEPOSIT_TOKENS: TokenList = TOKENS_BY_CLUSTER[NETWORK];

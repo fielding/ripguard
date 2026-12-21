@@ -1,36 +1,44 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# RipGuard EVM app
 
-## Getting Started
+The Next.js frontend for [RipGuard](../../README.md) on EVM chains: ripguard.xyz and testnet.ripguard.xyz. It creates non-cancelable Sablier Lockup streams straight from the browser. RipGuard deploys no custody contracts.
 
-First, run the development server:
+Chains, Lockup addresses, and deposit tokens are defined in one place, `src/config/chains.ts`. To add a chain, add an entry there and check that its public RPCs allow CORS preflight.
+
+## Local development
+
+Use Node 22 (see the repo-level `.node-version`). Node 24 has caused SSR hydration issues in this app.
 
 ```bash
-npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
+pnpm install
+cp packages/app/.env.example packages/app/.env.local
+pnpm --filter app dev
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+Then open <http://localhost:3000>.
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+## Environment
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+`NEXT_PUBLIC_*` values are baked in at build time, so changing one on Vercel does nothing until a redeploy.
 
-## Learn More
+- `NEXT_PUBLIC_CHAIN`: `base-sepolia` makes the testnet deployment default to Base Sepolia. Anything else defaults to Base.
+- `NEXT_PUBLIC_SABLIER_LOCKUP`: optional Lockup address override, mainly for testnet.
+- `NEXT_PUBLIC_USDC_ADDRESS`: optional USDC address override.
+- `NEXT_PUBLIC_TREASURY_ADDRESS`: broker-fee recipient. The zero address disables the fee.
+- `NEXT_PUBLIC_WC_PROJECT_ID`: WalletConnect project ID for RainbowKit.
+- `NEXT_PUBLIC_RPC_URLS`: optional JSON object of keyed RPC URLs by chain ID, for example `{"8453":"https://..."}`. Prepended to each chain's public RPC list.
 
-To learn more about Next.js, take a look at the following resources:
+## Commands
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
+```bash
+pnpm --filter app test
+pnpm --filter app exec tsc --noEmit
+pnpm --filter app build
+```
 
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
+## Layout
 
-## Deploy on Vercel
+- `src/app/`: landing, `/create`, `/vaults`.
+- `src/config/`: chain registry, contracts, ABIs.
+- `src/lib/`: schedule math (`schedule.ts`), vault discovery (`vaults.ts`), error mapping, SEO metadata helper (`seo.ts`).
 
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
-
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+For product context, fee policy, and security notes, see the repo-level [README](../../README.md).

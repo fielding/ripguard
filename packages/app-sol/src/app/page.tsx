@@ -231,7 +231,7 @@ export default function Home() {
                   style={{ animationDelay: "300ms" }}
                 >
                   The &ldquo;cash this out, don&apos;t let me play&rdquo; button.
-                  Drop USDC into a vault that pays you back on your own schedule,
+                  Drop SOL, USDC or USDT into a vault that pays you back on your own schedule,
                   like a reload you designed for yourself. Non-custodial.
                   Non-cancelable. Enforced on-chain by{" "}
                   <a
@@ -408,7 +408,7 @@ export default function Home() {
                 <div className="max-w-2xl">
                   <h3 className="text-h2 text-foreground">Lock it in</h3>
                   <p className="mt-4 text-muted leading-relaxed">
-                    One signature. Your USDC routes directly into Sablier.
+                    One signature. Your SOL or stablecoins route directly into Sablier.
                     Non-cancelable. Non-transferable. No support ticket. No going
                     back.
                   </p>
@@ -490,7 +490,7 @@ export default function Home() {
             </h2>
             <p className="mt-6 text-lg text-muted max-w-[58ch] leading-relaxed">
               RipGuard is a UI. The lock is a Sablier stream, written directly to
-              their audited on-chain protocol. Your USDC never touches RipGuard
+              their audited on-chain protocol. Your funds never touch RipGuard
               infrastructure.
             </p>
 
@@ -687,7 +687,7 @@ export default function Home() {
               <FAQItem question="Can RipGuard rug me?">
                 <p>
                   No. There&apos;s no RipGuard contract holding your money. Your
-                  USDC goes straight into Sablier. An immutable, audited protocol
+                  deposit goes straight into Sablier. An immutable, audited protocol
                   with no admin keys, no upgrade path, and no &ldquo;pause&rdquo;
                   button we could hit.
                 </p>
@@ -695,6 +695,12 @@ export default function Home() {
                   We deploy zero custom code. RipGuard is a UI in front of
                   Sablier. If we wanted to rug you, we&apos;d have to rug Sablier
                   first. Sablier can&apos;t rug itself.
+                </p>
+                <p>
+                  One thing neither of us controls: USDC and USDT are issued by
+                  companies that can freeze any account holding them, including
+                  a lock. That&apos;s a property of the token. If it matters to
+                  you, lock SOL.
                 </p>
                 <p className="text-faint">
                   All smart contracts carry risk. Start with $5. Verify the
@@ -726,8 +732,9 @@ export default function Home() {
               <FAQItem question="Is this an investment product?">
                 <p>
                   No. No yield. No returns. No staking. No &ldquo;strategy.&rdquo;
-                  You put USDC in, time passes, you come back and claim USDC out.
-                  The same amount, on the schedule you set.
+                  You put SOL or a stablecoin in, time passes, you come back and
+                  claim the same token out. The same amount, on the schedule you
+                  set.
                 </p>
                 <p className="text-faint">
                   If you wanted growth, you wouldn&apos;t be here.

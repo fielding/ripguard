@@ -27,11 +27,12 @@ import {
   explorerAccount,
   type PresetKey,
 } from "@/config/solsab";
+import { DEPOSIT_TOKENS, type DepositToken } from "@/config/tokens";
 import {
-  DEPOSIT_TOKENS,
-  findTokenBySymbol,
-  type DepositToken,
-} from "@/config/tokens";
+  readStoredTokenChoice,
+  resolveTokenChoice,
+  storeTokenChoice,
+} from "@/lib/token-choice";
 import {
   formatAmount,
   formatLamports,
@@ -128,10 +129,17 @@ function shortfallMessage(
 
 function CreateForm() {
   const params = useSearchParams();
-  const token = useMemo(
-    () => findTokenBySymbol(params.get("token")) ?? DEPOSIT_TOKENS[0],
-    [params],
-  );
+  const tokenParam = params.get("token");
+  // Server render and first paint use the link or the default; the stored
+  // pick is client-only, so it applies right after hydration.
+  const [tokenChoice, setTokenChoice] = useState<string | null>(tokenParam);
+  useEffect(() => {
+    if (tokenParam) return;
+    const stored = readStoredTokenChoice();
+    // Intentional post-hydration setState: localStorage is client-only.
+    if (stored) setTokenChoice(stored);
+  }, [tokenParam]);
+  const token = resolveTokenChoice(tokenChoice, null);
   const presetParam = params.get("preset") as PresetKey | null;
   const modeParam = params.get("mode");
   const customCliffParam = parsePositiveDurationParam(params.get("cliff"));
@@ -351,8 +359,13 @@ function CreateForm() {
   // cluster. Strongest signal is "user funded a wallet on devnet but
   // the site is mainnet" (or vice versa). Pre-empt the Phantom error
   // with a helpful nudge.
+  // A stablecoin holder with 0 SOL isn't on the wrong network; the rent
+  // shortfall note covers them instead.
   const networkHint =
-    wallet.connected && solBalance !== null && solBalance === 0n;
+    wallet.connected &&
+    solBalance !== null &&
+    solBalance === 0n &&
+    (token.native || tokenBalance === 0n);
   // Special case: native SOL is empty but the user has wSOL sitting in
   // their ATA. Our lock flow wraps native SOL during the tx, so it
   // can't use pre-existing wSOL — they need to unwrap first. This
@@ -774,6 +787,47 @@ function CreateForm() {
 
         <fieldset className="mt-10" disabled={isPending}>
           <legend className="eyebrow mb-3">Amount ({token.symbol})</legend>
+          {DEPOSIT_TOKENS.length > 1 && (
+            <div
+              role="radiogroup"
+              aria-label="Token to lock"
+              className="mb-4 flex flex-wrap gap-2"
+            >
+              {DEPOSIT_TOKENS.map((t) => {
+                const active = t.symbol === token.symbol;
+                return (
+                  <button
+                    key={t.symbol}
+                    type="button"
+                    role="radio"
+                    aria-checked={active}
+                    onClick={() => {
+                      if (active) return;
+                      setTokenChoice(t.symbol);
+                      storeTokenChoice(t.symbol);
+                      // An amount typed in one token is a different sum in
+                      // another; never carry it across.
+                      setAmountStr("");
+                      setTokenBalance(null);
+                    }}
+                    className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-[13px] tracking-wide rounded-full border transition-colors min-h-[2.5rem] ${
+                      active
+                        ? "border-cyan/60 bg-cyan/10 text-cyan"
+                        : "border-line bg-surface text-muted cursor-pointer hover:border-cyan/50 hover:text-cyan"
+                    }`}
+                  >
+                    {active && (
+                      <span aria-hidden className="w-1.5 h-1.5 rounded-full bg-cyan" />
+                    )}
+                    {t.symbol}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+          {token.note && (
+            <p className="mb-4 text-xs text-faint leading-relaxed">{token.note}</p>
+          )}
           <div className="relative">
             <input
               type="text"
@@ -1273,6 +1327,19 @@ function CreateForm() {
             >
               the Solana faucet
             </a>
+            {token.symbol === "USDC" && (
+              <>
+                {" "}and devnet USDC from{" "}
+                <a
+                  href="https://faucet.circle.com"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="underline decoration-line hover:decoration-cyan"
+                >
+                  Circle&apos;s faucet
+                </a>
+              </>
+            )}
             .
           </p>
         )}

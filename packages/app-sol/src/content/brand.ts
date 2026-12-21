@@ -17,11 +17,11 @@ export const BRAND = {
   headline: "Lock your winnings before you give them back.",
   tagline: `The "cash this out, don't let me play" button.`,
   description:
-    "Drop USDC into a vault that pays you back on your own schedule, like a reload you designed for yourself. Non-custodial. Non-cancelable. Enforced on-chain by Sablier.",
+    "Drop SOL, USDC or USDT into a vault that pays you back on your own schedule, like a reload you designed for yourself. Non-custodial. Non-cancelable. Enforced on-chain by Sablier.",
 
   // SEO / share metadata (tighter than the hero description)
   metaDescription:
-    `The "cash this out, don't let me play" button. Lock USDC on Solana into a reload you designed for yourself. Non-custodial. Non-cancelable. Powered by Sablier.`,
+    `The "cash this out, don't let me play" button. Lock SOL, USDC or USDT into a reload you designed for yourself. Non-custodial. Non-cancelable. Powered by Sablier.`,
 
   // Social share image
   ogHeadline: "Lock your winnings before you give them back.",
