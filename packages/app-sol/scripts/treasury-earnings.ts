@@ -1,9 +1,10 @@
 /**
  * Lifetime treasury earnings on Solana — paginates Helius's enhanced
- * transactions endpoint for the treasury wallet, then sums wSOL transfers
- * in/out. The TS-skim broker fee is just a wSOL transfer from the user
- * to the treasury, so summing inbound wSOL on the treasury captures
- * lifetime revenue.
+ * transactions endpoint for the treasury wallet, then sums transfers in/out
+ * per deposit token. The TS-skim broker fee is a transfer of the deposit
+ * token (wSOL for SOL locks, the stablecoin itself otherwise) from the user
+ * to the treasury, so summing inbound transfers per mint captures lifetime
+ * revenue.
  *
  *   pnpm earnings              → uses NEXT_PUBLIC_TREASURY_PUBKEY
  *   pnpm earnings <pubkey>     → any Solana wallet
@@ -13,14 +14,15 @@
  *   account participation. The owner is a top-level participant in every
  *   create/sweep tx; the ATA is a token account that may not be flagged
  *   as a "participant" by Helius's heuristic. Owner queries return more
- *   complete history, and we filter the wSOL transfers ourselves.
+ *   complete history, and we filter the transfers by mint ourselves.
  *
  * Helius enhanced API requires an API key. We pull it out of the same
  * RPC URL the app uses (NEXT_PUBLIC_SOLANA_RPC). If you're running
  * against devnet, this script will report zero — Helius enhanced API
  * is mainnet-only.
  */
-import { TREASURY_PUBKEY, RPC_URL, NETWORK, ZERO_PUBKEY, WSOL_MINT } from "../src/config/solsab";
+import { TREASURY_PUBKEY, RPC_URL, NETWORK, ZERO_PUBKEY } from "../src/config/solsab";
+import { DEPOSIT_TOKENS } from "../src/config/tokens";
 import { PublicKey } from "@solana/web3.js";
 
 const useColor = process.stdout.isTTY && !process.env.NO_COLOR;
@@ -120,64 +122,68 @@ async function main() {
 
   console.log(`  ${c.dim}Scanned ${totalTxs} txs touching the treasury.${c.reset}`);
 
-  const wsolMint = WSOL_MINT.toBase58();
   const treasuryStr = target.toBase58();
+  // Fees land in the deposit token: wSOL for SOL locks, the stablecoin
+  // itself for stablecoin locks. Each token is summed and printed on its
+  // own; mixing them into one number would be meaningless.
+  for (const token of DEPOSIT_TOKENS) {
+    const mint = token.mint.toBase58(); // wSOL mint for SOL
+    // Helius hands us tokenAmount as a float in whole tokens. Convert back to
+    // base units for exact accumulation, then format on the way out.
+    const toUnits = (amount: number): bigint =>
+      BigInt(Math.round(amount * 10 ** token.decimals));
 
-  let inboundLamports = 0n;
-  let inboundCount = 0;
-  let outboundLamports = 0n;
-  let outboundCount = 0;
-  const firstByDirection: { in?: number; out?: number } = {};
+    let inbound = 0n;
+    let inboundCount = 0;
+    let outbound = 0n;
+    let outboundCount = 0;
+    let firstIn: number | undefined;
 
-  // Helius hands us tokenAmount as a float in token units (SOL, not lamports).
-  // Convert back to lamports for exact accumulation, then format on the way out.
-  const toLamports = (amount: number): bigint => BigInt(Math.round(amount * 1_000_000_000));
-
-  for (const tx of all) {
-    for (const t of tx.tokenTransfers ?? []) {
-      if (t.mint !== wsolMint) continue;
-      if (t.toUserAccount === treasuryStr) {
-        inboundLamports += toLamports(t.tokenAmount);
-        inboundCount += 1;
-        if (firstByDirection.in === undefined || tx.timestamp < firstByDirection.in) {
-          firstByDirection.in = tx.timestamp;
+    for (const tx of all) {
+      for (const t of tx.tokenTransfers ?? []) {
+        if (t.mint !== mint) continue;
+        if (t.toUserAccount === treasuryStr) {
+          inbound += toUnits(t.tokenAmount);
+          inboundCount += 1;
+          if (firstIn === undefined || tx.timestamp < firstIn) firstIn = tx.timestamp;
         }
-      }
-      if (t.fromUserAccount === treasuryStr) {
-        outboundLamports += toLamports(t.tokenAmount);
-        outboundCount += 1;
-        if (firstByDirection.out === undefined || tx.timestamp < firstByDirection.out) {
-          firstByDirection.out = tx.timestamp;
+        if (t.fromUserAccount === treasuryStr) {
+          outbound += toUnits(t.tokenAmount);
+          outboundCount += 1;
         }
       }
     }
-  }
 
-  const fmt = (lamports: bigint): string => {
-    const whole = lamports / 1_000_000_000n;
-    const frac = (lamports % 1_000_000_000n).toString().padStart(9, "0").slice(0, 6);
-    return `${whole}.${frac}`;
-  };
+    const fmt = (units: bigint): string => {
+      const scale = 10n ** BigInt(token.decimals);
+      const neg = units < 0n;
+      const abs = neg ? -units : units;
+      const frac = (abs % scale).toString().padStart(token.decimals, "0").slice(0, 6);
+      return `${neg ? "-" : ""}${abs / scale}.${frac}`;
+    };
+    const unit = token.native ? "SOL" : token.symbol;
+    const held = token.native ? "wSOL" : token.symbol;
 
-  const inLine = inboundCount > 0 ? c.green + c.bold : c.dim;
-  const outLine = outboundCount > 0 ? c.yellow : c.dim;
+    const inLine = inboundCount > 0 ? c.green + c.bold : c.dim;
+    const outLine = outboundCount > 0 ? c.yellow : c.dim;
 
-  console.log("");
-  console.log(
-    `  ${inLine}Broker fees in${c.reset}    ${fmt(inboundLamports).padStart(14)} SOL  ${c.dim}(${inboundCount} transfers)${c.reset}`,
-  );
-  console.log(
-    `  ${outLine}Sweeps out${c.reset}        ${fmt(outboundLamports).padStart(14)} SOL  ${c.dim}(${outboundCount} transfers)${c.reset}`,
-  );
-  console.log(`  ${c.dim}──────────────────────────────────────────${c.reset}`);
-  const net = inboundLamports - outboundLamports;
-  console.log(
-    `  ${c.bold}Net wSOL${c.reset}          ${fmt(net).padStart(14)} SOL  ${c.dim}(should ≈ current balance)${c.reset}`,
-  );
-
-  if (firstByDirection.in !== undefined) {
-    const d = new Date(firstByDirection.in * 1000).toISOString().slice(0, 10);
-    console.log(`\n  ${c.dim}First broker fee: ${d}${c.reset}`);
+    console.log("");
+    console.log(`  ${c.bold}${token.symbol}${c.reset}`);
+    console.log(
+      `  ${inLine}Broker fees in${c.reset}    ${fmt(inbound).padStart(14)} ${unit}  ${c.dim}(${inboundCount} transfers)${c.reset}`,
+    );
+    console.log(
+      `  ${outLine}Sweeps out${c.reset}        ${fmt(outbound).padStart(14)} ${unit}  ${c.dim}(${outboundCount} transfers)${c.reset}`,
+    );
+    console.log(`  ${c.dim}──────────────────────────────────────────${c.reset}`);
+    console.log(
+      `  ${c.bold}Net ${held}${c.reset}`.padEnd(useColor ? 26 : 18) +
+        `${fmt(inbound - outbound).padStart(14)} ${unit}  ${c.dim}(should ≈ current balance)${c.reset}`,
+    );
+    if (firstIn !== undefined) {
+      const d = new Date(firstIn * 1000).toISOString().slice(0, 10);
+      console.log(`  ${c.dim}First broker fee: ${d}${c.reset}`);
+    }
   }
   console.log("");
 }

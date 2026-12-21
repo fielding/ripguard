@@ -5,24 +5,23 @@
  *                                 falls back to the ZERO_PUBKEY sentinel)
  *   pnpm balances <pubkey>     → checks any Solana wallet
  *
- * Reports two numbers:
+ * Reports:
  *
  *   - Native SOL balance of the wallet itself (lamports → SOL). This is
  *     mostly tx-fee runway; broker fees don't accumulate here.
  *   - wSOL balance of the wallet's wSOL ATA. This is where 0.5% TS-skim
- *     broker fees actually land. Sablier on Solana streams SPL tokens
- *     and our pre-transfer is denominated in wSOL.
+ *     broker fees from SOL locks land.
+ *   - One line per stablecoin in the registry: the token ATA where that
+ *     token's broker fees land. Stablecoin fees are never summed into SOL.
  *
  * Closing the wSOL ATA (e.g., via Phantom's "Burn / Close Account") is
  * the standard way to convert accumulated wSOL back to native SOL when
  * sweeping treasury revenue.
  */
-import {
-  Connection,
-  PublicKey,
-  LAMPORTS_PER_SOL,
-} from "@solana/web3.js";
+import { Connection, PublicKey } from "@solana/web3.js";
 import { getAssociatedTokenAddressSync, getAccount } from "@solana/spl-token";
+
+import { DEPOSIT_TOKENS } from "../src/config/tokens";
 
 import {
   TREASURY_PUBKEY,
@@ -111,6 +110,30 @@ async function main() {
     `  ${c.dim}wSOL ATA: ${wsolAta.toBase58()}${c.reset}`,
   );
   console.log("");
+
+  // Stablecoin fees, each in its own token. Never folded into the SOL total.
+  for (const token of DEPOSIT_TOKENS.filter((t) => !t.native)) {
+    const ata = getAssociatedTokenAddressSync(token.mint, target, true, token.tokenProgram);
+    let amount = 0n;
+    let note = "";
+    try {
+      amount = (await getAccount(connection, ata, "confirmed", token.tokenProgram)).amount;
+    } catch (err) {
+      // spl-token's not-found error carries its meaning in the name; the
+      // message is empty.
+      const name = err instanceof Error ? err.name : "";
+      note =
+        name === "TokenAccountNotFoundError"
+          ? `${c.dim}(no ${token.symbol} ATA yet; first ${token.symbol} lock creates it)${c.reset}`
+          : `${c.yellow}(error: ${err instanceof Error ? err.message || name : String(err)})${c.reset}`;
+    }
+    const line = colorIfNonZero(amount, token.symbol);
+    console.log(
+      `  ${line.padEnd(useColor ? 32 : 20)} ${fmt(amount, token.decimals).padStart(14)} ${token.symbol} ${note}`,
+    );
+    console.log(`  ${c.dim}${token.symbol} ATA: ${ata.toBase58()}${c.reset}`);
+  }
+  if (DEPOSIT_TOKENS.some((t) => !t.native)) console.log("");
 }
 
 main().catch((err) => {

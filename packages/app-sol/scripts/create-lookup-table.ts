@@ -8,9 +8,13 @@
  *
  * What it does:
  *   1. Loads your keypair (the table's payer + authority).
- *   2. Derives the 8 FIXED, non-program accounts every lock touches.
- *   3. Creates the ALT and extends it with those 8 accounts.
+ *   2. Derives the FIXED, non-program accounts every lock touches.
+ *   3. Creates the ALT and extends it with those accounts.
  *   4. Prints the ALT address → set it as NEXT_PUBLIC_LOOKUP_TABLE.
+ *
+ * To add accounts to a table that already exists (new deposit tokens), set
+ * EXTEND=<alt address>. The keypair must be the table's authority. Only the
+ * accounts missing from the table are added, so it is safe to re-run.
  *
  * Only NON-PROGRAM, NON-SIGNER accounts go in the table: Solana forbids
  * sourcing an instruction's program id from a lookup table, and the fee payer
@@ -40,6 +44,7 @@ import {
   ZERO_PUBKEY,
 } from "../src/config/solsab";
 import { RENT_SYSVAR_ID } from "../src/sol/programs";
+import { TOKENS_BY_CLUSTER } from "../src/config/tokens";
 import {
   deriveNftCollectionData,
   deriveNftCollectionMint,
@@ -53,6 +58,10 @@ const RPC =
   "https://api.mainnet-beta.solana.com";
 const KEYPAIR_PATH =
   process.env.KEYPAIR ?? join(homedir(), ".config/solana/id.json");
+const EXTEND = process.env.EXTEND ? new PublicKey(process.env.EXTEND) : null;
+// The token list must match the cluster the RPC points at, not whatever
+// NEXT_PUBLIC_SOLANA_NETWORK the shell happens to have.
+const CLUSTER = RPC.includes("devnet") ? "devnet" : "mainnet-beta";
 
 async function loadKeypair(): Promise<Keypair> {
   const raw = await readFile(KEYPAIR_PATH, "utf8");
@@ -63,7 +72,9 @@ async function loadKeypair(): Promise<Keypair> {
   return kp;
 }
 
-/** The 8 fixed, non-program accounts that go in the ALT. */
+/** The fixed, non-program accounts that go in the ALT: the Sablier
+ * collection accounts, the treasury, rent, and for every deposit token its
+ * mint and the treasury's token account. */
 function lookupAccounts(): { label: string; address: PublicKey }[] {
   if (TREASURY_PUBKEY.equals(ZERO_PUBKEY)) {
     throw new Error(
@@ -81,6 +92,21 @@ function lookupAccounts(): { label: string; address: PublicKey }[] {
     TREASURY_PUBKEY,
   );
 
+  const tokenAccounts = TOKENS_BY_CLUSTER[CLUSTER]
+    .filter((t) => !t.native) // wSOL mint + ATA are listed above
+    .flatMap((t) => [
+      { label: `${t.symbol}_MINT`, address: t.mint },
+      {
+        label: `treasury${t.symbol}Ata`,
+        address: getAssociatedTokenAddressSync(
+          t.mint,
+          TREASURY_PUBKEY,
+          true,
+          t.tokenProgram,
+        ),
+      },
+    ]);
+
   return [
     { label: "nftCollectionData", address: nftCollectionData },
     { label: "nftCollectionMint", address: nftCollectionMint },
@@ -90,11 +116,58 @@ function lookupAccounts(): { label: string; address: PublicKey }[] {
     { label: "TREASURY_PUBKEY", address: TREASURY_PUBKEY },
     { label: "treasuryWsolAta", address: treasuryWsolAta },
     { label: "RENT_SYSVAR", address: RENT_SYSVAR_ID },
+    ...tokenAccounts,
   ];
 }
 
+/** Add whatever `accounts` the existing table lacks. */
+async function extendExisting(
+  connection: Connection,
+  payer: Keypair,
+  table: PublicKey,
+  accounts: { label: string; address: PublicKey }[],
+) {
+  const res = await connection.getAddressLookupTable(table);
+  if (!res.value) throw new Error(`Lookup table ${table.toBase58()} not found on ${CLUSTER}.`);
+  if (!res.value.state.authority?.equals(payer.publicKey)) {
+    throw new Error(
+      `Keypair ${payer.publicKey.toBase58()} is not this table's authority ` +
+        `(${res.value.state.authority?.toBase58() ?? "frozen"}).`,
+    );
+  }
+  const have = new Set(res.value.state.addresses.map((a) => a.toBase58()));
+  const missing = accounts.filter((a) => !have.has(a.address.toBase58()));
+  if (missing.length === 0) {
+    console.log(`\n✓ Table already has all ${accounts.length} accounts. Nothing to do.`);
+    return;
+  }
+  console.log(`\nAdding ${missing.length} account(s):`);
+  for (const a of missing) console.log(`  ${a.label.padEnd(26)} ${a.address.toBase58()}`);
+
+  const tx = new Transaction().add(
+    AddressLookupTableProgram.extendLookupTable({
+      payer: payer.publicKey,
+      authority: payer.publicKey,
+      lookupTable: table,
+      addresses: missing.map((a) => a.address),
+    }),
+  );
+  const { blockhash, lastValidBlockHeight } =
+    await connection.getLatestBlockhash("confirmed");
+  tx.recentBlockhash = blockhash;
+  tx.feePayer = payer.publicKey;
+  tx.sign(payer);
+  const signature = await connection.sendRawTransaction(tx.serialize());
+  await connection.confirmTransaction(
+    { signature, blockhash, lastValidBlockHeight },
+    "confirmed",
+  );
+  console.log(`  tx: ${signature}`);
+  console.log(`\n✓ Extended. NEXT_PUBLIC_LOOKUP_TABLE stays ${table.toBase58()}.`);
+}
+
 async function main() {
-  console.log(`RPC: ${RPC.split("?")[0]}`); // strip ?api-key=…
+  console.log(`RPC: ${RPC.split("?")[0]} (${CLUSTER})`); // strip ?api-key=…
   console.log(`Sablier Lockup program: ${SABLIER_LOCKUP_PROGRAM_ID.toBase58()}`);
   const connection = new Connection(RPC, "confirmed");
   const payer = await loadKeypair();
@@ -106,6 +179,10 @@ async function main() {
   }
 
   const accounts = lookupAccounts();
+  if (EXTEND) {
+    await extendExisting(connection, payer, EXTEND, accounts);
+    return;
+  }
   console.log(`\nAccounts going into the lookup table (${accounts.length}):`);
   for (const a of accounts) {
     console.log(`  ${a.label.padEnd(26)} ${a.address.toBase58()}`);

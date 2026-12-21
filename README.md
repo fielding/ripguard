@@ -9,9 +9,9 @@ The "cash this out, don't let me play" button. Lock stablecoins (or SOL on Solan
 | Site | Chains | Deposit |
 |---|---|---|
 | [ripguard.xyz](https://ripguard.xyz) | Ethereum, Base, Arbitrum, Optimism, Polygon, Avalanche, BNB Chain | USDC, plus USDT where Tether issues it |
-| [sol.ripguard.xyz](https://sol.ripguard.xyz) | Solana | SOL (wrapped to wSOL inside the lock) |
+| [sol.ripguard.xyz](https://sol.ripguard.xyz) | Solana | SOL (wrapped to wSOL inside the lock), USDC, USDT |
 | [testnet.ripguard.xyz](https://testnet.ripguard.xyz) | Base Sepolia | TestUSDC |
-| [testnet.sol.ripguard.xyz](https://testnet.sol.ripguard.xyz) | Solana devnet | SOL |
+| [testnet.sol.ripguard.xyz](https://testnet.sol.ripguard.xyz) | Solana devnet | SOL, Circle devnet USDC |
 
 ## What is this
 
@@ -53,13 +53,14 @@ Or build your own: pick a total window, a reload cadence, and optionally a waiti
 
 **Zero custom contracts.** On EVM the frontend calls Sablier's Lockup contract directly (a Linear stream for lump-sum and cliff locks, a Tranched stream for hourly and daily reloads). On Solana it calls the SolSab/Sablier Lockup program. Every lock is a non-cancelable, non-transferable stream with the sender and recipient both set to the depositor.
 
-**Contracts:** the Sablier Lockup address for each EVM chain, and the token addresses, live in [`packages/app/src/config/chains.ts`](packages/app/src/config/chains.ts). Solana's program ID and wSOL mint are in [`packages/app-sol/src/config/solsab.ts`](packages/app-sol/src/config/solsab.ts). Verify these on the explorer yourself before locking real size.
+**Contracts:** the Sablier Lockup address for each EVM chain, and the token addresses, live in [`packages/app/src/config/chains.ts`](packages/app/src/config/chains.ts). Solana's program ID is in [`packages/app-sol/src/config/solsab.ts`](packages/app-sol/src/config/solsab.ts) and its token mints in [`packages/app-sol/src/config/tokens.ts`](packages/app-sol/src/config/tokens.ts). Verify these on the explorer yourself before locking real size.
 
 A few token details worth knowing:
 
 - Tether doesn't issue USDT on Base, and Optimism has two unrelated USDT contracts, so neither offers USDT.
 - On Arbitrum and Polygon, USDT is USDT0, Tether's cross-chain version. Wallets may show it as USD\u20ae0.
 - On BNB Chain, USDC and USDT are Binance-Peg tokens with 18 decimals, custodied by Binance. Circle doesn't issue native USDC there.
+- USDC and USDT issuers can freeze any account holding their token, on every chain, and that includes a locked stream. SOL has no issuer and can't be frozen.
 
 `packages/contracts/` holds an unused `RipGuardRouter.sol` from an earlier iteration. It is not deployed and not called by any frontend.
 

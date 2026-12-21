@@ -6,6 +6,18 @@
  *   pnpm --filter app-sol smoke:lock
  *   KEYPAIR=~/.config/solana/id.json pnpm --filter app-sol smoke:lock
  *   AMOUNT_SOL=0.1 pnpm --filter app-sol smoke:lock
+ *   TOKEN=USDC AMOUNT=5 SOLANA_RPC=<mainnet rpc> pnpm --filter app-sol smoke:lock
+ *
+ * TOKEN picks a deposit token from the registry for the RPC's cluster
+ * (default SOL). For an SPL token the treasury fee transfer is left out
+ * unless FEE=1: from an empty wallet it would fail before Sablier runs,
+ * and the point is to prove Sablier accepts the mint and accounts. The
+ * expected result is then Sablier's own SPL transfer failing for 0 balance.
+ *
+ * PAYER=<pubkey> simulates as an existing wallet instead of a keypair. Solana
+ * simulation does not check signatures, so pointing this at a mainnet wallet
+ * that holds the token and some SOL runs the whole lock, fee included,
+ * without any key or funds. Nothing is sent.
  *
  * What it does:
  *   1. Loads (or generates) a Solana keypair.
@@ -35,7 +47,13 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 
 import { buildLockTx } from "../src/sol/lock";
-import { SOL_TOKEN } from "../src/config/tokens";
+import {
+  TOKENS_BY_CLUSTER,
+  findTokenBySymbol,
+  type DepositToken,
+} from "../src/config/tokens";
+import { ZERO_PUBKEY } from "../src/config/solsab";
+import { formatAmount, parseAmount } from "../src/lib/format";
 import { randomSalt } from "../src/sol/pdas";
 import { presetToSolanaArgs } from "../src/sol/preset";
 
@@ -45,8 +63,21 @@ const KEYPAIR_PATH = process.env.KEYPAIR ?? join(homedir(), ".config/solana/id.j
 // (what the app sends once NEXT_PUBLIC_LOOKUP_TABLE is configured). Unset →
 // simulate the legacy path. The ALT must already exist on this cluster.
 const LOOKUP_TABLE = process.env.LOOKUP_TABLE;
+const CLUSTER = RPC.includes("devnet") ? "devnet" : "mainnet-beta";
+const TOKEN: DepositToken = (() => {
+  const t = findTokenBySymbol(process.env.TOKEN ?? "SOL", TOKENS_BY_CLUSTER[CLUSTER]);
+  if (t) return t;
+  throw new Error(
+    `TOKEN=${process.env.TOKEN} is not offered on ${CLUSTER}: ` +
+      TOKENS_BY_CLUSTER[CLUSTER].map((t) => t.symbol).join(", "),
+  );
+})();
 // Default to a tiny lock so the smoke run never blocks on faucet limits.
-const AMOUNT_SOL = process.env.AMOUNT_SOL ?? "0.01";
+// AMOUNT_SOL is kept for existing muscle memory.
+const AMOUNT = process.env.AMOUNT ?? process.env.AMOUNT_SOL ?? (TOKEN.native ? "0.01" : "1");
+const PAYER = process.env.PAYER ? new PublicKey(process.env.PAYER) : null;
+// A real PAYER holds the token, so the fee transfer can run too.
+const WITH_FEE = TOKEN.native || PAYER !== null || process.env.FEE === "1";
 
 async function loadKeypair(): Promise<Keypair> {
   try {
@@ -64,20 +95,13 @@ async function loadKeypair(): Promise<Keypair> {
   }
 }
 
-function solToLamports(amount: string): bigint {
-  const [whole = "0", frac = ""] = amount.split(".");
-  const padded = (frac + "000000000").slice(0, 9);
-  return BigInt(whole) * BigInt(1_000_000_000) + BigInt(padded || "0");
-}
-
 // Stub Anchor wallet used purely for instruction-builder typing.
 // simulateTransaction doesn't require a signature, so signTransaction is
 // never called here. Cast to anchor.Wallet to bypass the generic
 // signTransaction<T extends Transaction | VersionedTransaction> shape.
-function makeStubWallet(payer: Keypair): anchor.Wallet {
+function makeStubWallet(payer: PublicKey): anchor.Wallet {
   return {
-    publicKey: payer.publicKey,
-    payer,
+    publicKey: payer,
     signTransaction: async () => {
       throw new Error("smoke-lock: signTransaction should not be called");
     },
@@ -90,12 +114,14 @@ function makeStubWallet(payer: Keypair): anchor.Wallet {
 async function main() {
   console.log(`RPC: ${RPC.split("?")[0]}`); // strip ?api-key=…
   const connection = new Connection(RPC, "confirmed");
-  const keypair = await loadKeypair();
-  const provider = new anchor.AnchorProvider(connection, makeStubWallet(keypair), {
+  const keypair = PAYER ? null : await loadKeypair();
+  const payer = PAYER ?? keypair!.publicKey;
+  if (PAYER) console.log(`Simulating as ${PAYER.toBase58()} (no signature)`);
+  const provider = new anchor.AnchorProvider(connection, makeStubWallet(payer), {
     commitment: "confirmed",
   });
 
-  let balance = await connection.getBalance(keypair.publicKey);
+  let balance = await connection.getBalance(payer);
   console.log(`  SOL balance: ${(balance / 1e9).toFixed(4)} SOL`);
 
   // Devnet airdrop just enough to materialize the fee-payer account.
@@ -105,9 +131,9 @@ async function main() {
   if (!airdropOk && RPC.includes("devnet")) {
     console.log(`  airdropping 0.05 SOL on devnet…`);
     try {
-      const sig = await connection.requestAirdrop(keypair.publicKey, 50_000_000);
+      const sig = await connection.requestAirdrop(payer, 50_000_000);
       await connection.confirmTransaction(sig, "confirmed");
-      balance = await connection.getBalance(keypair.publicKey);
+      balance = await connection.getBalance(payer);
       console.log(`  SOL balance after airdrop: ${(balance / 1e9).toFixed(4)} SOL`);
       airdropOk = true;
     } catch (err) {
@@ -120,40 +146,45 @@ async function main() {
     }
   }
 
-  const depositAmount = solToLamports(AMOUNT_SOL);
+  const parsed = parseAmount(AMOUNT, TOKEN);
+  if (parsed === null) throw new Error(`AMOUNT=${AMOUNT} is not a valid ${TOKEN.symbol} amount`);
+  const depositAmount = parsed;
   const presetArgs = presetToSolanaArgs("hourly1d");
   const salt = randomSalt();
 
   console.log(`\nBuilding lock tx:`);
   console.log(`  preset: hourly1d`);
-  console.log(`  amount: ${AMOUNT_SOL} SOL (${depositAmount} lamports)`);
+  console.log(`  token: ${TOKEN.symbol} (${TOKEN.mint.toBase58()})`);
+  console.log(`  amount: ${AMOUNT} ${TOKEN.symbol} (${depositAmount} base units)`);
+  if (!WITH_FEE) console.log(`  fee transfer: omitted (FEE=1 to include)`);
   console.log(`  cliff/total seconds: ${presetArgs.cliffSeconds} / ${presetArgs.totalSeconds}`);
   console.log(`  salt: ${salt}`);
 
   const { instructions, pdas, feeAmount, netDepositAmount, feeActive } =
     await buildLockTx({
       provider,
-      signer: keypair.publicKey,
-      recipient: keypair.publicKey,
-      depositToken: SOL_TOKEN,
+      signer: payer,
+      recipient: payer,
+      depositToken: TOKEN,
       depositAmount,
       cliffSeconds: presetArgs.cliffSeconds,
       totalSeconds: presetArgs.totalSeconds,
       salt,
+      ...(WITH_FEE ? {} : { treasury: ZERO_PUBKEY }),
     });
 
   console.log(`\nDerived PDAs:`);
   console.log(`  stream NFT mint:        ${pdas.streamNftMint.toBase58()}`);
   console.log(`  stream data:            ${pdas.streamData.toBase58()}`);
   console.log(`  stream data ATA:        ${pdas.streamDataAta.toBase58()}`);
-  console.log(`  creator ATA (wSOL):     ${pdas.creatorAta.toBase58()}`);
+  console.log(`  creator ATA (${TOKEN.symbol}):`.padEnd(26) + pdas.creatorAta.toBase58());
   console.log(`  recipient stream NFT:   ${pdas.recipientStreamNftAta.toBase58()}`);
   console.log(`  nft collection mint:    ${pdas.nftCollectionMint.toBase58()}`);
 
   console.log(`\nInstructions in tx: ${instructions.length}`);
   console.log(`  fee active: ${feeActive}`);
-  console.log(`  fee amount: ${feeAmount} lamports`);
-  console.log(`  net deposit: ${netDepositAmount} lamports`);
+  console.log(`  fee amount: ${formatAmount(feeAmount, TOKEN)} ${TOKEN.symbol}`);
+  console.log(`  net deposit: ${formatAmount(netDepositAmount, TOKEN)} ${TOKEN.symbol}`);
 
   const { blockhash } = await connection.getLatestBlockhash("confirmed");
 
@@ -173,7 +204,7 @@ async function main() {
       `\nUsing lookup table ${LOOKUP_TABLE} (${altRes.value.state.addresses.length} addresses)`,
     );
     const message = new TransactionMessage({
-      payerKey: keypair.publicKey,
+      payerKey: payer,
       recentBlockhash: blockhash,
       instructions,
     }).compileToV0Message([altRes.value]);
@@ -191,9 +222,13 @@ async function main() {
     const tx = new Transaction();
     for (const ix of instructions) tx.add(ix);
     tx.recentBlockhash = blockhash;
-    tx.feePayer = keypair.publicKey;
+    tx.feePayer = payer;
     console.log(`\nSimulating legacy tx against ${RPC}…\n`);
-    sim = await connection.simulateTransaction(tx, [keypair], false);
+    // No signers when simulating as PAYER: web3.js then simulates with
+    // sigVerify off.
+    sim = keypair
+      ? await connection.simulateTransaction(tx, [keypair], false)
+      : await connection.simulateTransaction(tx);
   }
 
   if (sim.value.err) {
@@ -263,7 +298,7 @@ async function main() {
         `  edition / collection CPIs, and only failed at the final SPL transfer`,
       );
       console.log(
-        `  because the creator ATA has 0 USDC. With real USDC, this tx lands.`,
+        `  because the creator ATA has 0 ${TOKEN.symbol}. With real ${TOKEN.symbol}, this tx lands.`,
       );
       console.log(`  Wiring validated.`);
     } else {
