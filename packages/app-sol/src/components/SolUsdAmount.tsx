@@ -2,6 +2,7 @@
 
 import { formatUsdEstimate } from "@/lib/sol-usd";
 import type { SolUsdRate } from "@/hooks/useSolUsdRate";
+import type { DepositToken } from "@/config/tokens";
 
 interface UsdEstimateProps {
   lamports: bigint;
@@ -20,6 +21,26 @@ export function UsdEstimate({
       ≈ {rate.kind === "available" ? formatUsdEstimate(lamports, rate.quote) : "$—"}
     </span>
   );
+}
+
+/**
+ * USD estimate for an amount of `token`. Only SOL has one: a stablecoin
+ * amount is already its own dollar figure, and an unknown token has no
+ * price we trust. Renders nothing for those.
+ */
+export function TokenUsdEstimate({
+  units,
+  token,
+  rate,
+  className,
+}: {
+  units: bigint;
+  token: DepositToken | null;
+  rate: SolUsdRate;
+  className?: string;
+}) {
+  if (!token?.native) return null;
+  return <UsdEstimate lamports={units} rate={rate} className={className} />;
 }
 
 export function SolUsdSource({ rate }: { rate: SolUsdRate }) {

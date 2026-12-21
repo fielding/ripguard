@@ -31,8 +31,11 @@ export interface BuildWithdrawMaxArgs {
   signer: PublicKey;
   /** Stream NFT mint = stream identity. */
   streamNftMint: PublicKey;
-  /** USDC mint at lock time (read off the StreamData). */
+  /** Deposit mint at lock time (read off the StreamData). */
   depositedTokenMint: PublicKey;
+  /** Token program of that mint. Classic SPL Token unless the registry says
+   * otherwise. */
+  depositedTokenProgram?: PublicKey;
 }
 
 export interface BuildWithdrawMaxResult {
@@ -49,7 +52,13 @@ interface TreasuryAccount {
 export async function buildWithdrawMaxTx(
   args: BuildWithdrawMaxArgs,
 ): Promise<BuildWithdrawMaxResult> {
-  const { provider, signer, streamNftMint, depositedTokenMint } = args;
+  const {
+    provider,
+    signer,
+    streamNftMint,
+    depositedTokenMint,
+    depositedTokenProgram = TOKEN_PROGRAM_ID,
+  } = args;
   const program = new Program(SABLIER_LOCKUP_IDL, provider);
 
   // Pull chainlink wiring from the Treasury PDA. Sablier may rotate these
@@ -73,28 +82,31 @@ export async function buildWithdrawMaxTx(
     }),
   ];
 
-  // SOL streams pay out in wrapped SOL: withdrawMax deposits the claimed
-  // tokens into the recipient's wSOL ATA, leaving the user holding wSOL
-  // they then have to unwrap themselves — a step many wallets hide or get
-  // wrong. We make the claim self-unwrapping: ensure the wSOL ATA exists
-  // before the withdraw (a prior auto-unwrap may have closed it, and the
-  // program won't create it for us), then close it right after so every
-  // claimed lamport — plus the ATA rent — lands as native SOL in one tx.
-  const isWrappedSol = depositedTokenMint.equals(NATIVE_MINT);
-  const recipientWsolAta = isWrappedSol
-    ? getAssociatedTokenAddressSync(NATIVE_MINT, signer)
-    : null;
+  // withdrawMax pays into the recipient's ATA for the deposit mint, and the
+  // program won't create it. Users close token accounts (wallets offer
+  // "close empty accounts"; a previous SOL auto-unwrap closes the wSOL one),
+  // so create it idempotently before every claim, whatever the token.
+  const recipientAta = getAssociatedTokenAddressSync(
+    depositedTokenMint,
+    signer,
+    false,
+    depositedTokenProgram,
+  );
+  instructions.push(
+    createAssociatedTokenAccountIdempotentInstruction(
+      signer,
+      recipientAta,
+      signer,
+      depositedTokenMint,
+      depositedTokenProgram,
+    ),
+  );
 
-  if (recipientWsolAta) {
-    instructions.push(
-      createAssociatedTokenAccountIdempotentInstruction(
-        signer,
-        recipientWsolAta,
-        signer,
-        NATIVE_MINT,
-      ),
-    );
-  }
+  // SOL streams pay out in wrapped SOL, which many wallets hide or unwrap
+  // badly. Closing the wSOL ATA right after the withdraw lands every claimed
+  // lamport, plus the ATA rent, as native SOL in the same tx. Only for wSOL:
+  // a stablecoin account holds the payout itself.
+  const isWrappedSol = depositedTokenMint.equals(NATIVE_MINT);
 
   const ix = await program.methods
     .withdrawMax()
@@ -104,7 +116,7 @@ export async function buildWithdrawMaxTx(
       withdrawalRecipient: signer,
       depositedTokenMint,
       streamNftMint,
-      depositedTokenProgram: TOKEN_PROGRAM_ID,
+      depositedTokenProgram,
       nftTokenProgram: TOKEN_PROGRAM_ID,
       chainlinkProgram: treasury.chainlinkProgram,
       chainlinkSolUsdFeed: treasury.chainlinkSolUsdFeed,
@@ -113,10 +125,8 @@ export async function buildWithdrawMaxTx(
   instructions.push(ix);
 
   // Closing the wSOL ATA unwraps everything in it back to native SOL.
-  if (recipientWsolAta) {
-    instructions.push(
-      createCloseAccountInstruction(recipientWsolAta, signer, signer),
-    );
+  if (isWrappedSol) {
+    instructions.push(createCloseAccountInstruction(recipientAta, signer, signer));
   }
 
   return { instructions };

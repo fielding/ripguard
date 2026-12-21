@@ -2,7 +2,7 @@
  * Solana / SolSab config.
  *
  * Single source of truth for chain selection (devnet vs mainnet-beta),
- * RPC endpoint, program IDs, USDC mint, treasury, and the broker-fee math
+ * RPC endpoint, program IDs, wSOL mint, treasury, and the broker-fee math
  * we apply client-side (no native broker fee on Solana — see
  * memory/project_solana_phase0.md for context).
  *
@@ -73,28 +73,16 @@ export const LOOKUP_TABLE_ADDRESS: PublicKey | null = lookupTableEnv
   : null;
 
 // ----------------------------------------------------------------------------
-// Deposit token (Wrapped SOL)
+// Wrapped SOL mint
 // ----------------------------------------------------------------------------
 //
-// RipGuard on Solana locks SOL — the native asset. Sablier streams SPL
-// tokens, not native SOL, so we wrap into wSOL transparently before the
-// lock. The wSOL mint is the same on every Solana cluster.
-//
-// Why SOL and not USDC: degens on Solana hold SOL. Locking USDC means
-// giving up the SOL exposure they came for. The "save me from myself"
-// thesis is about preventing panic-sells and chase-pumps, both of which
-// SOL-locking enforces while still preserving upside.
+// Sablier streams SPL tokens, not native SOL, so SOL locks wrap into wSOL
+// inside the lock tx. The wSOL mint is the same on every cluster. Deposit
+// tokens, decimals and labels live in ./tokens.ts.
 
 export const WSOL_MINT = new PublicKey(
   "So11111111111111111111111111111111111111112",
 );
-
-// SOL has 9 decimals on chain (1 SOL = 1_000_000_000 lamports). All amount
-// math in this app uses base units (lamports) as bigint.
-export const SOL_DECIMALS = 9;
-
-// Display label — keeps copy in one place if we ever support other tokens.
-export const DEPOSIT_TOKEN_LABEL = "SOL";
 
 // ----------------------------------------------------------------------------
 // Treasury (broker fee recipient)
@@ -120,8 +108,8 @@ export const BROKER_FEE_BPS = BigInt(50);
 const BPS_DENOMINATOR = BigInt(10_000);
 
 /**
- * Absolute broker fee amount, in token base units (SOL/wSOL = 9 decimals,
- * i.e. lamports).
+ * Absolute broker fee amount, in the deposit token's base units (lamports
+ * for SOL, micro-units for 6-decimal stablecoins).
  *
  * On Solana we do this skim ourselves, as a separate SPL transfer, prior
  * to calling Sablier's `create_with_durations_ll`.
@@ -137,8 +125,8 @@ const BPS_DENOMINATOR = BigInt(10_000);
  * design; do not "reconcile" them without changing one app's product behavior.
  *
  * Caller's responsibility: handle the rounds-to-zero case (any deposit
- * smaller than 200 lamports = 0.0000002 SOL produces a 0 fee, which we
- * either skip or block at the form level).
+ * smaller than 200 base units, e.g. 0.0000002 SOL or 0.0002 USDC, produces
+ * a 0 fee, which we either skip or block at the form level).
  */
 export function computeBrokerFee(amount: bigint, bps: bigint = BROKER_FEE_BPS): bigint {
   if (TREASURY_PUBKEY.equals(ZERO_PUBKEY)) return BigInt(0);

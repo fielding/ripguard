@@ -5,24 +5,30 @@ import Link from "next/link";
 import { useConnection, useWallet } from "@solana/wallet-adapter-react";
 import { AnchorProvider } from "@coral-xyz/anchor";
 import { type PublicKey } from "@solana/web3.js";
+import { TOKEN_PROGRAM_ID } from "@solana/spl-token";
 
 import { Header } from "@/components/Header";
 import { ErrorBoundary, CardErrorBoundary } from "@/components/ErrorBoundary";
 import { MobileWalletFallback } from "@/components/MobileWalletFallback";
-import { SolUsdSource, UsdEstimate } from "@/components/SolUsdAmount";
-import { useToast } from "@/components/Toast";
 import {
-  DEPOSIT_TOKEN_LABEL,
-  explorerAccount,
-  explorerTx,
-} from "@/config/solsab";
-import { formatSol, formatCountdown } from "@/lib/format";
+  SolUsdSource,
+  TokenUsdEstimate,
+  UsdEstimate,
+} from "@/components/SolUsdAmount";
+import { useToast } from "@/components/Toast";
+import { explorerAccount, explorerTx } from "@/config/solsab";
+import {
+  displayForUnknownMint,
+  type StreamTokenDisplay,
+} from "@/config/tokens";
+import { formatAmount, formatCountdown, formatLamports } from "@/lib/format";
 import { useSolUsdRate, type SolUsdRate } from "@/hooks/useSolUsdRate";
 import {
   getStreamsForSender,
   type DiscoveredStream,
 } from "@/sol/vault-discovery";
 import { buildWithdrawMaxTx } from "@/sol/withdraw";
+import { resolveStreamTokens } from "@/sol/stream-token";
 import { buildUnwrapWsolIxs, wsolAta } from "@/sol/unwrap";
 import { sendViaWallet } from "@/lib/sendTx";
 import {
@@ -39,8 +45,16 @@ function shortKey(key: PublicKey | string, n = 4): string {
   return `${s.slice(0, n)}…${s.slice(-n)}`;
 }
 
+/** A mint we could not read: show raw base units under the mint address
+ * rather than guess at decimals. */
+function unreadableMintDisplay(mint: PublicKey): StreamTokenDisplay {
+  const d = displayForUnknownMint(mint, 0, TOKEN_PROGRAM_ID);
+  return { ...d, label: `${d.label} (raw units)` };
+}
+
 interface VaultCardProps {
   stream: DiscoveredStream;
+  display: StreamTokenDisplay;
   now: bigint;
   onClaim: (stream: DiscoveredStream) => void;
   claiming: boolean;
@@ -49,6 +63,7 @@ interface VaultCardProps {
 
 function VaultCard({
   stream,
+  display,
   now,
   onClaim,
   claiming,
@@ -82,10 +97,11 @@ function VaultCard({
             </span>
           </div>
           <h2 className="mt-2 font-display text-xl sm:text-2xl tracking-tight tabular break-all">
-            {formatSol(snapshot.deposited)} {DEPOSIT_TOKEN_LABEL}
+            {formatAmount(snapshot.deposited, display)} {display.label}
           </h2>
-          <UsdEstimate
-            lamports={snapshot.deposited}
+          <TokenUsdEstimate
+            units={snapshot.deposited}
+            token={display.token}
             rate={solUsdRate}
             className="mt-0.5 block text-xs text-faint"
           />
@@ -104,10 +120,11 @@ function VaultCard({
         <div className="text-right shrink-0">
           <div className="eyebrow text-faint">Claimable</div>
           <div className="font-display text-lg sm:text-xl tabular text-cyan">
-            {formatSol(claimable)} SOL
+            {formatAmount(claimable, display)} {display.label}
           </div>
-          <UsdEstimate
-            lamports={claimable}
+          <TokenUsdEstimate
+            units={claimable}
+            token={display.token}
             rate={solUsdRate}
             className="mt-0.5 block text-xs text-faint"
           />
@@ -142,9 +159,10 @@ function VaultCard({
           {claiming ? "Claiming…" : canClaim ? "Claim" : "Nothing to claim"}
         </button>
         <span className="text-xs text-faint tabular">
-          Withdrawn: {formatSol(snapshot.withdrawn)} {DEPOSIT_TOKEN_LABEL}{" "}
-          <UsdEstimate
-            lamports={snapshot.withdrawn}
+          Withdrawn: {formatAmount(snapshot.withdrawn, display)} {display.label}{" "}
+          <TokenUsdEstimate
+            units={snapshot.withdrawn}
+            token={display.token}
             rate={solUsdRate}
             className="text-faint"
           />
@@ -161,6 +179,9 @@ function VaultsBody() {
   const solUsdRate = useSolUsdRate();
 
   const [streams, setStreams] = useState<DiscoveredStream[] | null>(null);
+  const [tokenDisplays, setTokenDisplays] = useState<
+    Map<string, StreamTokenDisplay>
+  >(new Map());
   const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [now, setNow] = useState<bigint>(BigInt(Math.floor(Date.now() / 1000)));
@@ -206,6 +227,10 @@ function VaultsBody() {
     setLoadError(null);
     try {
       const result = await getStreamsForSender(provider, wallet.publicKey);
+      const displays = await resolveStreamTokens(
+        connection,
+        result.map((s) => s.depositedTokenMint),
+      );
       // Newest first by start time
       result.sort((a, b) =>
         a.snapshot.startTime > b.snapshot.startTime
@@ -214,6 +239,7 @@ function VaultsBody() {
             ? 1
             : 0,
       );
+      setTokenDisplays(displays);
       setStreams(result);
     } catch (err) {
       const e = err instanceof Error ? err : new Error(String(err));
@@ -221,7 +247,7 @@ function VaultsBody() {
     } finally {
       setLoading(false);
     }
-  }, [provider, wallet.publicKey]);
+  }, [connection, provider, wallet.publicKey]);
 
   // Read the user's wSOL ATA balance. A missing ATA throws — that just
   // means zero wSOL, so we treat any failure as 0.
@@ -260,6 +286,10 @@ function VaultsBody() {
           signer: wallet.publicKey,
           streamNftMint: stream.streamNftMint,
           depositedTokenMint: stream.depositedTokenMint,
+          depositedTokenProgram: (
+            tokenDisplays.get(stream.depositedTokenMint.toBase58()) ??
+            unreadableMintDisplay(stream.depositedTokenMint)
+          ).tokenProgram,
         });
 
         // Send unsigned via the wallet so Lighthouse can inject guard
@@ -293,7 +323,7 @@ function VaultsBody() {
         setClaimingMint(null);
       }
     },
-    [connection, loadStreams, loadWsol, provider, toast, wallet],
+    [connection, loadStreams, loadWsol, provider, toast, tokenDisplays, wallet],
   );
 
   // Unwrap leftover wSOL back to native SOL by closing the wSOL ATA.
@@ -368,7 +398,7 @@ function VaultsBody() {
                 </h3>
                 <p className="mt-1 text-sm text-foreground/85">
                   <span className="tabular font-semibold">
-                    {formatSol(wsolBalance)} wSOL{" "}
+                    {formatLamports(wsolBalance)} wSOL{" "}
                     <UsdEstimate
                       lamports={wsolBalance}
                       rate={solUsdRate}
@@ -416,6 +446,10 @@ function VaultsBody() {
               <CardErrorBoundary key={stream.streamData.toBase58()}>
                 <VaultCard
                   stream={stream}
+                  display={
+                    tokenDisplays.get(stream.depositedTokenMint.toBase58()) ??
+                    unreadableMintDisplay(stream.depositedTokenMint)
+                  }
                   now={now}
                   onClaim={onClaim}
                   claiming={

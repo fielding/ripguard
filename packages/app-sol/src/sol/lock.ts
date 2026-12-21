@@ -38,10 +38,10 @@ import { SystemProgram } from "@solana/web3.js";
 import {
   PRIORITY_FEE_MICRO_LAMPORTS,
   TREASURY_PUBKEY,
-  WSOL_MINT,
   ZERO_PUBKEY,
   computeBrokerFee,
 } from "@/config/solsab";
+import type { DepositToken } from "@/config/tokens";
 import { deriveAta, deriveStreamPdas, type StreamPdaBundle } from "./pdas";
 // Path-style import so we can re-fetch and overwrite without breaking the
 // runtime — the JSON is data, not code.
@@ -63,7 +63,9 @@ export interface BuildLockTxArgs {
   signer: PublicKey;
   /** Stream recipient (the NFT owner). Self-recipient is RipGuard's pattern. */
   recipient: PublicKey;
-  /** Total USDC deposit in token base units (6 decimals). Pre-fee. */
+  /** What is being locked. Required: there is no safe default token. */
+  depositToken: DepositToken;
+  /** Total deposit in `depositToken` base units. Pre-fee. */
   depositAmount: bigint;
   /** Cliff duration in seconds, 0 for no cliff. */
   cliffSeconds: number;
@@ -71,8 +73,6 @@ export interface BuildLockTxArgs {
   totalSeconds: number;
   /** Random u128 salt. Use `randomSalt()` for production calls. */
   salt: bigint;
-  /** Override deposit token mint. Defaults to the network's USDC mint. */
-  depositTokenMint?: PublicKey;
   /** Override treasury. Defaults to NEXT_PUBLIC_TREASURY_PUBKEY (or zero pubkey). */
   treasury?: PublicKey;
 }
@@ -113,13 +113,20 @@ export async function buildLockTx(
     cliffSeconds,
     totalSeconds,
     salt,
-    depositTokenMint = WSOL_MINT,
+    depositToken,
     treasury = TREASURY_PUBKEY,
   } = args;
+  const depositTokenMint = depositToken.mint;
+  const tokenProgram = depositToken.tokenProgram;
 
   // Wrapping native SOL means we transfer lamports into the user's wSOL
   // ATA and then call syncNative to recognize them as token balance.
-  const isWrappedSol = depositTokenMint.equals(NATIVE_MINT);
+  const isWrappedSol = depositToken.native;
+  if (isWrappedSol !== depositTokenMint.equals(NATIVE_MINT)) {
+    throw new Error(
+      `Token ${depositToken.symbol} is misconfigured: native must match the wSOL mint`,
+    );
+  }
 
   if (depositAmount <= 0n) {
     throw new RangeError(
@@ -149,8 +156,7 @@ export async function buildLockTx(
     recipient,
     salt,
     depositTokenMint,
-    depositTokenProgram: TOKEN_PROGRAM_ID,
-    nftTokenProgram: TOKEN_PROGRAM_ID,
+    depositTokenProgram: tokenProgram,
   });
 
   const instructions: TransactionInstruction[] = [];
@@ -179,6 +185,7 @@ export async function buildLockTx(
       pdas.creatorAta,
       signer,
       depositTokenMint,
+      tokenProgram,
     ),
   );
 
@@ -201,7 +208,7 @@ export async function buildLockTx(
   // 1. Pre-transfer the broker fee out of the user's deposit-token ATA to
   //    the treasury ATA. Skip entirely if no treasury is configured.
   if (feeActive && feeAmount > 0n) {
-    const [treasuryAta] = deriveAta(treasury, depositTokenMint);
+    const [treasuryAta] = deriveAta(treasury, depositTokenMint, tokenProgram);
     // Same idempotent dance for the treasury — first-ever lock per token
     // creates the treasury ATA without needing manual setup.
     instructions.push(
@@ -210,6 +217,7 @@ export async function buildLockTx(
         treasuryAta,
         treasury,
         depositTokenMint,
+        tokenProgram,
       ),
     );
     instructions.push(
@@ -218,6 +226,8 @@ export async function buildLockTx(
         treasuryAta,
         signer,
         feeAmount,
+        [],
+        tokenProgram,
       ),
     );
   }
@@ -241,7 +251,7 @@ export async function buildLockTx(
       sender: signer,
       recipient,
       depositTokenMint,
-      depositTokenProgram: TOKEN_PROGRAM_ID,
+      depositTokenProgram: tokenProgram,
       nftTokenProgram: TOKEN_PROGRAM_ID,
     })
     .instruction();

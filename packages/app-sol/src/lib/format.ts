@@ -1,47 +1,60 @@
 /**
- * SOL amount + countdown display helpers, shared by /create and /vaults.
+ * Token amount + countdown display helpers, shared by /create and /vaults.
  *
- * All bigint string math — no floats — so lamport-exact values never pick
+ * All bigint string math, no floats, so base-unit-exact values never pick
  * up binary rounding artifacts. Output must stay plain-decimal and
- * comma-free: the create page's Max button feeds `formatSol` output back
- * into `parseSolAmount`.
+ * comma-free: the create page's Max button feeds `formatAmount` output back
+ * into `parseAmount`.
+ *
+ * Every amount helper takes the token's decimals. SOL is 9 (lamports),
+ * USDC and USDT are 6; the same bigint means very different money, so there
+ * is deliberately no default.
  */
 
-import { SOL_DECIMALS } from "@/config/solsab";
+/** Anything that knows its decimals: a DepositToken or a vault's display. */
+export interface HasDecimals {
+  decimals: number;
+}
 
-export const LAMPORTS_PER_SOL = BigInt(1_000_000_000);
+export const SOL_DECIMALS = 9;
+export const LAMPORTS_PER_SOL = 10n ** BigInt(SOL_DECIMALS);
+const SOL: HasDecimals = { decimals: SOL_DECIMALS };
 
-const AMOUNT_RE = new RegExp(`^\\d+(\\.\\d{1,${SOL_DECIMALS}})?$`);
+function scale(decimals: number): bigint {
+  return 10n ** BigInt(decimals);
+}
 
-/** Parse a user-typed SOL amount into lamports. Null when malformed or
- * more precise than 9 decimals. */
-export function parseSolAmount(input: string): bigint | null {
+/** Parse a user-typed amount into base units. Null when malformed or more
+ * precise than the token allows. */
+export function parseAmount(input: string, token: HasDecimals): bigint | null {
   const trimmed = input.trim();
   if (!trimmed) return null;
-  if (!AMOUNT_RE.test(trimmed)) return null;
+  const re = new RegExp(`^\\d+(\\.\\d{1,${token.decimals}})?$`);
+  if (!re.test(trimmed)) return null;
   const [whole, frac = ""] = trimmed.split(".");
-  const padded = (frac + "000000000").slice(0, SOL_DECIMALS);
+  const padded = frac.padEnd(token.decimals, "0");
   try {
-    return BigInt(whole) * LAMPORTS_PER_SOL + BigInt(padded);
+    return BigInt(whole) * scale(token.decimals) + BigInt(padded);
   } catch {
     return null;
   }
 }
 
 /**
- * Format lamports for display. Shows up to 4 fractional digits (truncated,
- * never rounded up — a claimable balance must not overpromise) and trims
+ * Format base units for display. Shows up to 4 fractional digits (truncated,
+ * never rounded up: a claimable balance must not overpromise) and trims
  * trailing zeros.
  *
- * Amounts under 0.0001 SOL fall back to two significant digits so a real
- * claimable drip never renders as a flat "0" — small locks on hourly
- * presets produce per-reload amounts well below the 4-decimal floor.
+ * Amounts under 0.0001 fall back to two significant digits so a real
+ * claimable drip never renders as a flat "0": small locks on hourly presets
+ * produce per-reload amounts well below the 4-decimal floor.
  */
-export function formatSol(units: bigint): string {
-  const whole = units / LAMPORTS_PER_SOL;
-  const frac = units % LAMPORTS_PER_SOL;
+export function formatAmount(units: bigint, token: HasDecimals): string {
+  const s = scale(token.decimals);
+  const whole = units / s;
+  const frac = units % s;
   if (frac === 0n) return whole.toString();
-  const padded = frac.toString().padStart(SOL_DECIMALS, "0");
+  const padded = frac.toString().padStart(token.decimals, "0");
   const trimmed = padded.slice(0, 4).replace(/0+$/, "");
   if (trimmed || whole !== 0n) {
     // Sub-0.0001 dust riding on a nonzero whole part stays truncated,
@@ -51,6 +64,18 @@ export function formatSol(units: bigint): string {
   const firstNonzero = padded.search(/[1-9]/);
   const digits = padded.slice(0, firstNonzero + 2).replace(/0+$/, "");
   return `0.${digits}`;
+}
+
+/** Base units as a JS number in whole tokens, for analytics and previews
+ * only. Never feed the result back into amount math. */
+export function toApproxNumber(units: bigint, token: HasDecimals): number {
+  return Number(units) / Number(scale(token.decimals));
+}
+
+/** Lamports, for rent, headroom and fee copy that is always SOL whatever
+ * token is being locked. */
+export function formatLamports(lamports: bigint): string {
+  return formatAmount(lamports, SOL);
 }
 
 /** Render seconds-until-next-unlock as a compact countdown. */

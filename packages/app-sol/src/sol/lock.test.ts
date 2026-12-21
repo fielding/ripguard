@@ -16,6 +16,17 @@ import {
 import { buildLockTx } from "./lock";
 import { deriveAta, deriveStreamPdas } from "./pdas";
 import { SABLIER_LOCKUP_PROGRAM_ID, WSOL_MINT, ZERO_PUBKEY } from "@/config/solsab";
+import { SOL_TOKEN, type DepositToken } from "@/config/tokens";
+
+// A stand-in 6-decimal SPL stablecoin. buildLockTx is offline, so the mint
+// does not need to exist.
+const STABLE: DepositToken = {
+  symbol: "USDC",
+  mint: Keypair.generate().publicKey,
+  decimals: 6,
+  tokenProgram: TOKEN_PROGRAM_ID,
+  native: false,
+};
 
 // buildLockTx assembles instructions via Anchor's `.instruction()` builder,
 // which is fully offline — it derives PDAs and serializes accounts without an
@@ -45,6 +56,7 @@ const SALT = 123456789n;
 const DEPOSIT = 1_000_000n; // 0.001 SOL
 
 const baseArgs = {
+  depositToken: SOL_TOKEN,
   signer: SIGNER,
   recipient: SIGNER, // RipGuard's locked-self pattern
   depositAmount: DEPOSIT,
@@ -159,6 +171,70 @@ describe("buildLockTx", () => {
     expect(signerMeta?.isSigner).toBe(true);
     // The deposit mint is wSOL.
     expect(keys).toContain(NATIVE_MINT.toBase58());
+  });
+
+  it("SPL token, no treasury: no wrap, no close, deposits the full amount", async () => {
+    const provider = makeProvider(SIGNER);
+    const { instructions, feeActive, netDepositAmount } = await buildLockTx({
+      ...baseArgs,
+      provider,
+      depositToken: STABLE,
+      depositAmount: 100_000_000n, // 100 USDC
+      treasury: ZERO_PUBKEY,
+    });
+
+    // 2 compute-budget + creator ATA create + Sablier create. No System
+    // transfer, no syncNative, no closeAccount.
+    expect(instructions).toHaveLength(4);
+    expect(feeActive).toBe(false);
+    expect(netDepositAmount).toBe(100_000_000n);
+    expect(countByProgram(instructions, SystemProgram.programId)).toBe(0);
+    expect(countByProgram(instructions, TOKEN_PROGRAM_ID)).toBe(0);
+    expect(instructions[instructions.length - 1].programId.equals(SABLIER_LOCKUP_PROGRAM_ID)).toBe(true);
+
+    const createIx = instructions.find((ix) => ix.programId.equals(SABLIER_LOCKUP_PROGRAM_ID))!;
+    const keys = createIx.keys.map((k) => k.pubkey.toBase58());
+    expect(keys).toContain(STABLE.mint.toBase58());
+    expect(keys).not.toContain(NATIVE_MINT.toBase58());
+  });
+
+  it("SPL token with a treasury: fee is 0.5% in token units, sent to the treasury's token ATA", async () => {
+    vi.stubEnv("NEXT_PUBLIC_TREASURY_PUBKEY", TREASURY.toBase58());
+    vi.resetModules();
+    const { buildLockTx: build } = await import("./lock");
+
+    const provider = makeProvider(SIGNER);
+    const { instructions, feeAmount, netDepositAmount } = await build({
+      ...baseArgs,
+      provider,
+      depositToken: STABLE,
+      depositAmount: 100_000_000n, // 100 USDC
+    });
+
+    expect(feeAmount).toBe(500_000n); // 0.50 USDC
+    expect(netDepositAmount).toBe(99_500_000n);
+    // compute x2 + creator ATA + treasury ATA + fee transfer + create
+    expect(instructions).toHaveLength(6);
+
+    const [treasuryAta] = deriveAta(TREASURY, STABLE.mint);
+    const tokenIxs = instructions.filter((ix) => ix.programId.equals(TOKEN_PROGRAM_ID));
+    // Only the fee transfer rides the token program.
+    expect(tokenIxs).toHaveLength(1);
+    expect(tokenIxs[0].keys.some((k) => k.pubkey.equals(treasuryAta))).toBe(true);
+
+    vi.unstubAllEnvs();
+    vi.resetModules();
+  });
+
+  it("rejects a token whose native flag disagrees with its mint", async () => {
+    const provider = makeProvider(SIGNER);
+    await expect(
+      buildLockTx({
+        ...baseArgs,
+        provider,
+        depositToken: { ...STABLE, native: true },
+      }),
+    ).rejects.toThrow(/misconfigured/);
   });
 
   it("rejects a non-positive deposit", async () => {

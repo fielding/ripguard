@@ -15,17 +15,40 @@ export function trackWalletConnect() {
   trackEvent("wallet_connected");
 }
 
-export function trackLockCreated(params: {
-  schedule: string;
-  amountUsd: number;
-  cliffSeconds: number;
-  totalSeconds: number;
-}) {
-  trackEvent("lock_created", params);
+/**
+ * `amount` is in whole tokens of `token`. `amountUsd` is omitted when no
+ * dollar value is known (a SOL lock while the Pyth quote is unavailable)
+ * rather than logging token units as dollars.
+ */
+interface LockAmount {
+  token: string;
+  amount: number;
+  amountUsd: number | null;
 }
 
-export function trackLockApproved(amountUsd: number) {
-  trackEvent("lock_approved", { amountUsd });
+function amountProps(a: LockAmount): Record<string, string | number> {
+  return a.amountUsd === null
+    ? { token: a.token, amount: a.amount }
+    : { token: a.token, amount: a.amount, amountUsd: a.amountUsd };
+}
+
+export function trackLockCreated(
+  params: LockAmount & {
+    schedule: string;
+    cliffSeconds: number;
+    totalSeconds: number;
+  },
+) {
+  trackEvent("lock_created", {
+    ...amountProps(params),
+    schedule: params.schedule,
+    cliffSeconds: params.cliffSeconds,
+    totalSeconds: params.totalSeconds,
+  });
+}
+
+export function trackLockApproved(params: LockAmount) {
+  trackEvent("lock_approved", amountProps(params));
 }
 
 export function trackClaim(streamId: string) {

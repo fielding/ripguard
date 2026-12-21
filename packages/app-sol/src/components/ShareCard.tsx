@@ -1,11 +1,11 @@
 "use client";
 
 import { useRef, useEffect, useState, useCallback } from "react";
-import { DEPOSIT_TOKEN_LABEL } from "@/config/solsab";
 
 type ShareCardProps = {
   streamId: bigint;
-  amountLocked: string; // formatted SOL string
+  amountLocked: string; // formatted in tokenLabel units
+  tokenLabel: string;
   scheduleType: string;
   endDate: Date;
   nextUnlock: string; // countdown string
@@ -20,7 +20,7 @@ function drawCard(
   props: ShareCardProps,
   masked: boolean
 ) {
-  const { streamId, amountLocked, scheduleType, endDate, nextUnlock, sablierAddress } = props;
+  const { streamId, amountLocked, tokenLabel, scheduleType, endDate, nextUnlock, sablierAddress } = props;
 
   // Background
   ctx.fillStyle = "#0a0a0a";
@@ -59,7 +59,7 @@ function drawCard(
   ctx.fillStyle = "#ffffff";
   ctx.font = "bold 36px system-ui, -apple-system, sans-serif";
   const displayAmount = masked ? "***.**" : amountLocked;
-  ctx.fillText(`${displayAmount} ${DEPOSIT_TOKEN_LABEL}`, 32, 120);
+  ctx.fillText(`${displayAmount} ${tokenLabel}`, 32, 120);
 
   // Schedule type
   ctx.fillStyle = "rgba(255,255,255,0.5)";

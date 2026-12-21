@@ -107,7 +107,7 @@ export function deriveStreamData(
 /**
  * Standard SPL Associated Token Account derivation.
  *
- * Used for: `creator_ata` (the user's USDC ATA), `stream_data_ata` (where the
+ * Used for: `creator_ata` (the user's deposit-token ATA), `stream_data_ata` (where the
  * deposit lives), and the recipient's stream-NFT ATA. Anchor's `creator_ata`
  * seeds it as [owner, deposit_token_program, mint] which exactly matches
  * SPL ATA: PDA([owner, tokenProgram, mint], ATA_PROGRAM).
