@@ -35,6 +35,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 
 import { buildLockTx } from "../src/sol/lock";
+import { SOL_TOKEN } from "../src/config/tokens";
 import { randomSalt } from "../src/sol/pdas";
 import { presetToSolanaArgs } from "../src/sol/preset";
 
@@ -134,6 +135,7 @@ async function main() {
       provider,
       signer: keypair.publicKey,
       recipient: keypair.publicKey,
+      depositToken: SOL_TOKEN,
       depositAmount,
       cliffSeconds: presetArgs.cliffSeconds,
       totalSeconds: presetArgs.totalSeconds,

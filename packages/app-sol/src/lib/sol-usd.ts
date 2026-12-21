@@ -183,3 +183,13 @@ export function formatUsdEstimate(
   const sign = lamports < 0n ? "-" : "";
   return `${sign}$${dollars.toLocaleString("en-US")}.${fractional}`;
 }
+
+/** Lamports in dollars as a JS number, for analytics only. Never feed the
+ * result back into amount math. */
+export function lamportsToUsdNumber(lamports: bigint, quote: SolUsdQuote): number {
+  return (
+    (Number(lamports) / Number(LAMPORTS_PER_SOL)) *
+    Number(quote.price) *
+    10 ** quote.exponent
+  );
+}

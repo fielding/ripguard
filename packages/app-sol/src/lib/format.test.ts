@@ -1,14 +1,21 @@
 import { describe, it, expect } from "vitest";
 import {
   LAMPORTS_PER_SOL,
-  parseSolAmount,
-  formatSol,
+  parseAmount,
+  formatAmount,
+  formatLamports,
+  toApproxNumber,
   formatCountdown,
 } from "./format";
 
+const SOL = { decimals: 9 };
+const USDC = { decimals: 6 };
+const parseSolAmount = (input: string) => parseAmount(input, SOL);
+const formatSol = (units: bigint) => formatAmount(units, SOL);
+
 const sol = (n: number) => BigInt(Math.round(n * 1e9));
 
-describe("parseSolAmount", () => {
+describe("parseAmount (SOL, 9 decimals)", () => {
   it("returns null for empty or whitespace input", () => {
     expect(parseSolAmount("")).toBeNull();
     expect(parseSolAmount("   ")).toBeNull();
@@ -45,7 +52,7 @@ describe("parseSolAmount", () => {
   });
 });
 
-describe("formatSol", () => {
+describe("formatAmount (SOL, 9 decimals)", () => {
   it("formats zero and whole amounts without decimals", () => {
     expect(formatSol(0n)).toBe("0");
     expect(formatSol(LAMPORTS_PER_SOL)).toBe("1");
@@ -100,6 +107,47 @@ describe("formatSol", () => {
       expect(parsed).not.toBeNull();
       expect(parsed! <= units).toBe(true);
     }
+  });
+});
+
+describe("6-decimal tokens", () => {
+  it("parses to micro-units, not lamports", () => {
+    expect(parseAmount("1", USDC)).toBe(1_000_000n);
+    expect(parseAmount("12.345678", USDC)).toBe(12_345_678n);
+  });
+
+  it("rejects more than 6 decimal places", () => {
+    expect(parseAmount("1.0000001", USDC)).toBeNull();
+  });
+
+  it("formats with the token's own scale", () => {
+    expect(formatAmount(1_000_000n, USDC)).toBe("1");
+    expect(formatAmount(12_345_678n, USDC)).toBe("12.3456");
+    expect(formatAmount(50n, USDC)).toBe("0.00005");
+  });
+
+  it("the same bigint is different money per token", () => {
+    expect(formatAmount(1_000_000n, USDC)).toBe("1");
+    expect(formatAmount(1_000_000n, SOL)).toBe("0.001");
+  });
+
+  it("round-trips without ever growing", () => {
+    for (const units of [0n, 1n, 999n, 1_000_000n, 1_234_567n, 99_999_999n]) {
+      const parsed = parseAmount(formatAmount(units, USDC), USDC);
+      expect(parsed).not.toBeNull();
+      expect(parsed! <= units).toBe(true);
+    }
+  });
+});
+
+describe("formatLamports / toApproxNumber", () => {
+  it("formatLamports is always 9 decimals", () => {
+    expect(formatLamports(27_000_000n)).toBe("0.027");
+  });
+
+  it("toApproxNumber scales by the token's decimals", () => {
+    expect(toApproxNumber(1_500_000n, USDC)).toBe(1.5);
+    expect(toApproxNumber(1_500_000_000n, SOL)).toBe(1.5);
   });
 });
 

@@ -41,7 +41,7 @@ export interface DiscoveredStream {
   streamNftMint: PublicKey;
   /** Sablier sender (RipGuard pattern: same as the connected user). */
   sender: PublicKey;
-  /** USDC mint at the time of lock. Used for withdraw account wiring. */
+  /** Deposit mint at the time of lock. Used for display and withdraw wiring. */
   depositedTokenMint: PublicKey;
   /** Pure snapshot for status / withdrawable / progress math. */
   snapshot: StreamSnapshot;

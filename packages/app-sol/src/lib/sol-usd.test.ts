@@ -5,6 +5,7 @@ import {
   SOL_USD_STALE_AFTER_MS,
   decodePythSolUsdAccount,
   formatUsdEstimate,
+  lamportsToUsdNumber,
   isSolUsdQuoteStale,
   type SolUsdQuote,
 } from "./sol-usd";
@@ -176,5 +177,12 @@ describe("formatUsdEstimate", () => {
         validQuote({ price: 14n, exponent: 1 }),
       ),
     ).toBe("$280.00");
+  });
+});
+
+describe("lamportsToUsdNumber", () => {
+  it("prices lamports at the quote", () => {
+    // 2 SOL at $140.25 (price 14_025_000_000, exponent -8)
+    expect(lamportsToUsdNumber(2_000_000_000n, validQuote())).toBeCloseTo(280.5, 6);
   });
 });

@@ -108,7 +108,7 @@ describe("buildWithdrawMaxTx", () => {
     expect(instructions.length - 1).toBeGreaterThan(withdrawIdx);
   });
 
-  it("non-SOL stream: no wrap/unwrap ixs, just withdraw_max", async () => {
+  it("non-SOL stream: creates the recipient token ATA, withdraws, does not close it", async () => {
     const provider = makeProviderWithTreasury(SIGNER);
     const otherMint = Keypair.generate().publicKey;
     const { instructions } = await buildWithdrawMaxTx({
@@ -118,19 +118,24 @@ describe("buildWithdrawMaxTx", () => {
       depositedTokenMint: otherMint,
     });
 
-    // 2 compute-budget + withdraw_max only.
-    expect(instructions).toHaveLength(3);
-    expect(
-      instructions.some((ix) =>
-        ix.programId.equals(ASSOCIATED_TOKEN_PROGRAM_ID),
-      ),
-    ).toBe(false);
-    // No closeAccount.
+    // 2 compute-budget + recipient ATA create + withdraw_max.
+    expect(instructions).toHaveLength(4);
+    // The ATA create comes before withdraw_max and targets this mint's ATA:
+    // a user who closed their USDC account mid-lock must still be able to
+    // claim.
+    const recipientAta = getAssociatedTokenAddressSync(otherMint, SIGNER);
+    const ataIdx = instructions.findIndex((ix) =>
+      ix.programId.equals(ASSOCIATED_TOKEN_PROGRAM_ID),
+    );
+    const withdrawIdx = instructions.findIndex((ix) =>
+      ix.programId.equals(SABLIER_LOCKUP_PROGRAM_ID),
+    );
+    expect(ataIdx).toBeGreaterThanOrEqual(0);
+    expect(ataIdx).toBeLessThan(withdrawIdx);
+    expect(instructions[ataIdx].keys[1].pubkey.equals(recipientAta)).toBe(true);
+    // No closeAccount: the token account holds the payout.
     expect(
       instructions.filter((ix) => ix.programId.equals(TOKEN_PROGRAM_ID)),
     ).toHaveLength(0);
-    expect(
-      instructions.some((ix) => ix.programId.equals(SABLIER_LOCKUP_PROGRAM_ID)),
-    ).toBe(true);
   });
 });

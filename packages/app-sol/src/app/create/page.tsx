@@ -13,19 +13,39 @@ import {
 import { Header } from "@/components/Header";
 import { ErrorBoundary } from "@/components/ErrorBoundary";
 import { MobileWalletFallback } from "@/components/MobileWalletFallback";
-import { SolUsdSource, UsdEstimate } from "@/components/SolUsdAmount";
+import {
+  SolUsdSource,
+  TokenUsdEstimate,
+  UsdEstimate,
+} from "@/components/SolUsdAmount";
 import { useToast } from "@/components/Toast";
 import {
   PRESETS,
-  DEPOSIT_TOKEN_LABEL,
   IS_DEVNET,
   computeBrokerFee,
   explorerTx,
   explorerAccount,
   type PresetKey,
 } from "@/config/solsab";
-import { formatSol, parseSolAmount } from "@/lib/format";
-import { formatUsdEstimate } from "@/lib/sol-usd";
+import {
+  DEPOSIT_TOKENS,
+  findTokenBySymbol,
+  type DepositToken,
+} from "@/config/tokens";
+import {
+  formatAmount,
+  formatLamports,
+  parseAmount,
+  toApproxNumber,
+} from "@/lib/format";
+import {
+  LOCK_HEADROOM_LAMPORTS,
+  checkLockBalance,
+  maxDeposit,
+  type BalanceShortfall,
+} from "@/lib/balance";
+import { formatUsdEstimate, lamportsToUsdNumber } from "@/lib/sol-usd";
+import type { SolUsdRate } from "@/hooks/useSolUsdRate";
 import { useSolUsdRate } from "@/hooks/useSolUsdRate";
 import { buildLockTx } from "@/sol/lock";
 import { buildUnwrapWsolIxs } from "@/sol/unwrap";
@@ -53,17 +73,6 @@ import {
   calculatePayoutSchedule,
 } from "@/lib/schedule";
 
-// Headroom kept aside (beyond the deposit) for the rent the lock tx pays.
-// A lock spins up a stack of brand-new accounts the creator funds: the
-// wSOL ATA, the stream NFT mint, stream-data PDA + its ATA, the recipient
-// NFT ATA, Metaplex metadata + master edition, and — on the first lock —
-// the treasury's fee ATA. Mainnet simulation put a first-time lock at
-// ~0.026 SOL of rent on top of the deposit, and the fee payer must also
-// stay above its own rent-exempt floor (~0.0009 SOL). 0.005 SOL (the old
-// value) badly underquoted this, so "Max" and the balance check passed
-// transactions the chain then rejected for insufficient lamports. Reserve
-// enough to cover a worst-case first-time lock.
-const LOCK_HEADROOM_LAMPORTS = BigInt(27_000_000); // ~0.027 SOL
 const UNWRAP_FEE_ESTIMATE_LAMPORTS = BigInt(1_000_000); // ~0.001 SOL
 
 type Status =
@@ -87,8 +96,42 @@ function defaultLockUntilValue(): string {
   return toDatetimeLocalValue(d);
 }
 
+/** Dollar value for analytics: SOL needs a live quote, a stablecoin is
+ * its own dollar amount. Null when unknown. */
+function lockUsdValue(
+  units: bigint,
+  token: DepositToken,
+  rate: SolUsdRate,
+): number | null {
+  if (!token.native) return toApproxNumber(units, token);
+  return rate.kind === "available" ? lamportsToUsdNumber(units, rate.quote) : null;
+}
+
+/** The toast for a failed pre-flight balance check. */
+function shortfallMessage(
+  shortfall: BalanceShortfall,
+  token: DepositToken,
+  rate: SolUsdRate,
+): string {
+  const usd = (lamports: bigint) =>
+    rate.kind === "available" ? formatUsdEstimate(lamports, rate.quote) : "$—";
+  const rent = `~${formatLamports(LOCK_HEADROOM_LAMPORTS)} SOL (≈ ${usd(LOCK_HEADROOM_LAMPORTS)})`;
+  switch (shortfall.kind) {
+    case "native":
+      return `Your wallet has ${formatLamports(shortfall.haveLamports)} SOL (≈ ${usd(shortfall.haveLamports)}). You need ${formatLamports(shortfall.lockLamports)} SOL (≈ ${usd(shortfall.lockLamports)}) for the lock plus ${rent} for the one-time account rent a new stream creates.`;
+    case "token":
+      return `Your wallet has ${formatAmount(shortfall.haveUnits, token)} ${token.symbol}. This lock needs ${formatAmount(shortfall.needUnits, token)} ${token.symbol}.`;
+    case "rent":
+      return `Your wallet has ${formatLamports(shortfall.haveLamports)} SOL. Every lock needs ${rent} for the one-time account rent a new stream creates, even when you lock ${token.symbol}.`;
+  }
+}
+
 function CreateForm() {
   const params = useSearchParams();
+  const token = useMemo(
+    () => findTokenBySymbol(params.get("token")) ?? DEPOSIT_TOKENS[0],
+    [params],
+  );
   const presetParam = params.get("preset") as PresetKey | null;
   const modeParam = params.get("mode");
   const customCliffParam = parsePositiveDurationParam(params.get("cliff"));
@@ -140,10 +183,13 @@ function CreateForm() {
   // (e.g. swapped from another token) aren't confused by a 0 native
   // balance.
   const [wsolBalance, setWsolBalance] = useState<bigint | null>(null);
+  // Balance of the selected SPL token, in its base units. Unused for SOL,
+  // whose deposit comes out of the native balance.
+  const [tokenBalance, setTokenBalance] = useState<bigint | null>(null);
   const [balanceLoading, setBalanceLoading] = useState(false);
   const [unwrapping, setUnwrapping] = useState(false);
 
-  const amount = useMemo(() => parseSolAmount(amountStr), [amountStr]);
+  const amount = useMemo(() => parseAmount(amountStr, token), [amountStr, token]);
   const fee = amount !== null ? computeBrokerFee(amount) : 0n;
   const net = amount !== null ? amount - fee : 0n;
 
@@ -226,6 +272,7 @@ function CreateForm() {
     if (!wallet.publicKey) {
       setSolBalance(null);
       setWsolBalance(null);
+      setTokenBalance(null);
       return;
     }
     setBalanceLoading(true);
@@ -236,12 +283,25 @@ function CreateForm() {
         NATIVE_MINT,
         wallet.publicKey,
       );
-      const [lamports, wsolAmount] = await Promise.all([
-        connection.getBalance(wallet.publicKey, "confirmed"),
+      // A missing ATA throws; for any token that just means a 0 balance.
+      const ataBalance = (ata: typeof wsolAta) =>
         connection
-          .getTokenAccountBalance(wsolAta, "confirmed")
+          .getTokenAccountBalance(ata, "confirmed")
           .then((r) => BigInt(r.value.amount))
-          .catch(() => 0n),
+          .catch(() => 0n);
+      const [lamports, wsolAmount, splAmount] = await Promise.all([
+        connection.getBalance(wallet.publicKey, "confirmed"),
+        ataBalance(wsolAta),
+        token.native
+          ? Promise.resolve(null)
+          : ataBalance(
+              getAssociatedTokenAddressSync(
+                token.mint,
+                wallet.publicKey,
+                false,
+                token.tokenProgram,
+              ),
+            ),
       ]);
       console.info("[ripguard] balance check", {
         // Strip the query string — the RPC URL carries the Helius
@@ -252,40 +312,40 @@ function CreateForm() {
         pubkey: wallet.publicKey.toBase58(),
         lamports,
         wsolLamports: wsolAmount.toString(),
+        token: token.symbol,
+        tokenUnits: splAmount?.toString() ?? null,
       });
       setSolBalance(BigInt(lamports));
       setWsolBalance(wsolAmount);
+      setTokenBalance(splAmount);
     } catch {
       // Swallow — a thrown RPC error can embed the endpoint URL (which
       // carries the Helius api-key), so we don't log it. A null balance
       // already drives the "wallet looks empty / wrong network" hint.
       setSolBalance(null);
       setWsolBalance(null);
+      setTokenBalance(null);
     } finally {
       setBalanceLoading(false);
     }
-  }, [connection, wallet.publicKey]);
+  }, [connection, token, wallet.publicKey]);
 
   useEffect(() => {
     if (wallet.connected) refreshBalance();
     else setSolBalance(null);
   }, [wallet.connected, refreshBalance]);
 
-  // Pre-flight balance check. Returns null on pass or the exact amounts
-  // needed for paired SOL/USD error copy on fail. Avoids the cryptic
-  // preflight blob by catching underfunded wallets before building the tx.
-  const balanceShortfall = useMemo(() => {
-    if (amount === null || amount <= 0n) return null;
-    if (solBalance === null) return null;
-    const required = amount + LOCK_HEADROOM_LAMPORTS;
-    if (solBalance < required) {
-      return {
-        have: solBalance,
-        lock: amount,
-      };
-    }
-    return null;
-  }, [amount, solBalance]);
+  // Pre-flight balance check. Catches underfunded wallets before building
+  // the tx, instead of the cryptic preflight blob. Rent is always SOL; the
+  // deposit is in the selected token.
+  const balanceShortfall = useMemo(
+    () =>
+      amount === null
+        ? null
+        : checkLockBalance({ token, amount, solBalance, tokenBalance }),
+    [amount, token, solBalance, tokenBalance],
+  );
+  const maxAmount = maxDeposit({ token, solBalance, tokenBalance });
 
   // Heuristic: connected wallet but balance reads 0 lamports on this
   // cluster. Strongest signal is "user funded a wallet on devnet but
@@ -299,6 +359,7 @@ function CreateForm() {
   // catches users who swapped into wSOL from another token and
   // assumed it'd be picked up automatically.
   const wsolOnlyHint =
+    token.native &&
     wallet.connected &&
     solBalance !== null &&
     solBalance === 0n &&
@@ -339,34 +400,24 @@ function CreateForm() {
       return;
     }
     if (amount === null || amount <= 0n) {
-      toast.toast(`Enter a valid ${DEPOSIT_TOKEN_LABEL} amount.`, "error");
+      toast.toast(`Enter a valid ${token.symbol} amount.`, "error");
       return;
     }
     // Catch underfunded wallets before they hit Phantom — saves them
     // from the "Attempt to debit an account..." mystery message.
     if (balanceShortfall) {
-      const haveUsd =
-        solUsdRate.kind === "available"
-          ? formatUsdEstimate(balanceShortfall.have, solUsdRate.quote)
-          : "$—";
-      const lockUsd =
-        solUsdRate.kind === "available"
-          ? formatUsdEstimate(balanceShortfall.lock, solUsdRate.quote)
-          : "$—";
-      const rentUsd =
-        solUsdRate.kind === "available"
-          ? formatUsdEstimate(LOCK_HEADROOM_LAMPORTS, solUsdRate.quote)
-          : "$—";
-      toast.toast(
-        `Your wallet has ${formatSol(balanceShortfall.have)} SOL (≈ ${haveUsd}). You need ${formatSol(balanceShortfall.lock)} SOL (≈ ${lockUsd}) for the lock plus ~0.027 SOL (≈ ${rentUsd}) for the one-time account rent a new stream creates.`,
-        "error",
-      );
+      toast.toast(shortfallMessage(balanceShortfall, token, solUsdRate), "error");
       return;
     }
+    const lockAmount = {
+      token: token.symbol,
+      amount: toApproxNumber(amount, token),
+      amountUsd: lockUsdValue(amount, token, solUsdRate),
+    };
 
     try {
       setStatus({ kind: "building" });
-      trackLockApproved(Number(formatSol(amount)));
+      trackLockApproved(lockAmount);
 
       // Anchor needs a wallet-shaped object; the adapter exposes the right
       // fields but not the exact `Wallet` type, so we adapt.
@@ -400,6 +451,7 @@ function CreateForm() {
           provider,
           signer: wallet.publicKey,
           recipient: wallet.publicKey, // RipGuard's locked-self pattern
+          depositToken: token,
           depositAmount: amount,
           cliffSeconds: scheduleArgs.cliffSeconds,
           totalSeconds: scheduleArgs.totalSeconds,
@@ -415,8 +467,8 @@ function CreateForm() {
       });
 
       trackLockCreated({
+        ...lockAmount,
         schedule: schedule.label,
-        amountUsd: Number(formatSol(amount)),
         cliffSeconds: schedule.cliffSeconds,
         totalSeconds: schedule.totalSeconds,
       });
@@ -469,6 +521,7 @@ function CreateForm() {
     selectedPreset,
     solUsdRate,
     toast,
+    token,
     wallet,
   ]);
 
@@ -482,8 +535,10 @@ function CreateForm() {
             Past you just paid future you<span className="text-cyan">.</span>
           </h1>
           <p className="mt-4 text-muted leading-relaxed">
-            Your SOL is wrapped and locked in the Sablier Lockup program on
-            Solana. Non-cancelable. Counting down on-chain regardless of
+            {token.native
+              ? "Your SOL is wrapped and locked in the Sablier Lockup program on Solana."
+              : `Your ${token.symbol} is locked in the Sablier Lockup program on Solana.`}{" "}
+            Non-cancelable. Counting down on-chain regardless of
             whether RipGuard exists.
           </p>
           <dl className="mt-10 space-y-4 text-sm">
@@ -569,7 +624,7 @@ function CreateForm() {
             <p className="text-sm text-foreground/90 leading-relaxed">
               Your wallet holds{" "}
               <span className="tabular text-foreground font-semibold">
-                {formatSol(wsolBalance)} wSOL{" "}
+                {formatLamports(wsolBalance)} wSOL{" "}
                 <UsdEstimate
                   lamports={wsolBalance}
                   rate={solUsdRate}
@@ -600,7 +655,7 @@ function CreateForm() {
                   "Unwrapping…"
                 ) : (
                   <span className="flex flex-col items-center leading-tight">
-                    <span>Unwrap {formatSol(wsolBalance)} wSOL → SOL</span>
+                    <span>Unwrap {formatLamports(wsolBalance)} wSOL → SOL</span>
                     <UsdEstimate
                       lamports={wsolBalance}
                       rate={solUsdRate}
@@ -655,7 +710,7 @@ function CreateForm() {
             <p className="text-foreground/90 leading-relaxed">
               We see{" "}
               <span className="tabular text-foreground">
-                {solBalance !== null ? formatSol(solBalance) : "—"} SOL{" "}
+                {solBalance !== null ? formatLamports(solBalance) : "—"} SOL{" "}
                 {solBalance !== null && (
                   <UsdEstimate
                     lamports={solBalance}
@@ -718,7 +773,7 @@ function CreateForm() {
         )}
 
         <fieldset className="mt-10" disabled={isPending}>
-          <legend className="eyebrow mb-3">Amount ({DEPOSIT_TOKEN_LABEL})</legend>
+          <legend className="eyebrow mb-3">Amount ({token.symbol})</legend>
           <div className="relative">
             <input
               type="text"
@@ -730,19 +785,21 @@ function CreateForm() {
               aria-invalid={amountStr.length > 0 && amount === null}
             />
             <span className="absolute right-4 top-1/2 -translate-y-1/2 text-subtle text-sm font-semibold tracking-wider">
-              {DEPOSIT_TOKEN_LABEL}
+              {token.symbol}
             </span>
           </div>
-          <div className="mt-2 min-h-5 text-sm">
-            {amount !== null ? (
-              <UsdEstimate lamports={amount} rate={solUsdRate} />
-            ) : (
-              <span className="tabular text-faint">≈ $—</span>
-            )}
-          </div>
+          {token.native && (
+            <div className="mt-2 min-h-5 text-sm">
+              {amount !== null ? (
+                <UsdEstimate lamports={amount} rate={solUsdRate} />
+              ) : (
+                <span className="tabular text-faint">≈ $—</span>
+              )}
+            </div>
+          )}
           {amountStr.length > 0 && amount === null && (
             <p className="mt-2 text-sm text-warning">
-              Enter a positive number with up to 9 decimal places.
+              Enter a positive number with up to {token.decimals} decimal places.
             </p>
           )}
           {wallet.connected && (
@@ -756,7 +813,13 @@ function CreateForm() {
                       ? "—"
                       : (
                         <>
-                          {formatSol(solBalance)} SOL{" "}
+                          {!token.native && tokenBalance !== null && (
+                            <>
+                              {formatAmount(tokenBalance, token)} {token.symbol}
+                              {" · "}
+                            </>
+                          )}
+                          {formatLamports(solBalance)} SOL{" "}
                           <UsdEstimate
                             lamports={solBalance}
                             rate={solUsdRate}
@@ -764,10 +827,10 @@ function CreateForm() {
                           />
                         </>
                       )}
-                  {wsolBalance !== null && wsolBalance > 0n && (
+                  {token.native && wsolBalance !== null && wsolBalance > 0n && (
                     <span className="block text-muted sm:inline">
                       <span className="hidden sm:inline"> · </span>
-                      {formatSol(wsolBalance)} wSOL{" "}
+                      {formatLamports(wsolBalance)} wSOL{" "}
                       <UsdEstimate
                         lamports={wsolBalance}
                         rate={solUsdRate}
@@ -787,59 +850,49 @@ function CreateForm() {
                   ↻
                 </button>
               </span>
-              {solBalance !== null && solBalance > LOCK_HEADROOM_LAMPORTS && (
+              {maxAmount !== null && (
                 <button
                   type="button"
-                  onClick={() => {
-                    // Reserve the lock headroom so the wallet can still
-                    // pay tx fee + rent. Convert to display units; trim
-                    // trailing zeros via formatSol then back to string.
-                    const max = solBalance - LOCK_HEADROOM_LAMPORTS;
-                    setAmountStr(formatSol(max));
-                  }}
+                  onClick={() => setAmountStr(formatAmount(maxAmount, token))}
                   className="inline-flex min-h-[2.75rem] items-center self-start px-2 -my-2 -ml-2 text-left text-muted underline transition-colors hover:text-cyan sm:self-auto sm:-mr-2 sm:ml-0 sm:text-right"
-                  title="Locks everything except the ~0.027 SOL a new stream needs for one-time account rent + fees"
+                  title={
+                    token.native
+                      ? "Locks everything except the ~0.027 SOL a new stream needs for one-time account rent + fees"
+                      : `Locks your whole ${token.symbol} balance. Rent is paid in SOL.`
+                  }
                 >
-                  <span>
-                    Max (keeps ~0.027 SOL ·{" "}
-                    <UsdEstimate
-                      lamports={LOCK_HEADROOM_LAMPORTS}
-                      rate={solUsdRate}
-                      className="text-muted"
-                    />)
-                  </span>
+                  {token.native ? (
+                    <span>
+                      Max (keeps ~{formatLamports(LOCK_HEADROOM_LAMPORTS)} SOL ·{" "}
+                      <UsdEstimate
+                        lamports={LOCK_HEADROOM_LAMPORTS}
+                        rate={solUsdRate}
+                        className="text-muted"
+                      />)
+                    </span>
+                  ) : (
+                    <span>Max</span>
+                  )}
                 </button>
               )}
             </div>
           )}
           {balanceShortfall && (
-            <p className="mt-2 text-sm text-warning leading-relaxed">
-              Wallet has {formatSol(balanceShortfall.have)} SOL{" "}
-              <UsdEstimate
-                lamports={balanceShortfall.have}
-                rate={solUsdRate}
-                className="text-warning/70"
-              />. Need {formatSol(balanceShortfall.lock)} SOL{" "}
-              <UsdEstimate
-                lamports={balanceShortfall.lock}
-                rate={solUsdRate}
-                className="text-warning/70"
-              /> for this lock plus ~0.027 SOL{" "}
-              <UsdEstimate
-                lamports={LOCK_HEADROOM_LAMPORTS}
-                rate={solUsdRate}
-                className="text-warning/70"
-              /> for the one-time account rent a new stream creates.
-            </p>
+            <ShortfallNote
+              shortfall={balanceShortfall}
+              token={token}
+              solUsdRate={solUsdRate}
+            />
           )}
           {amount !== null && (
             <dl className="mt-4 space-y-1 text-sm tabular">
               <div className="flex justify-between text-muted">
                 <dt>Fee (0.5%)</dt>
                 <dd className="flex flex-col items-end">
-                  <span>{formatSol(fee)} {DEPOSIT_TOKEN_LABEL}</span>
-                  <UsdEstimate
-                    lamports={fee}
+                  <span>{formatAmount(fee, token)} {token.symbol}</span>
+                  <TokenUsdEstimate
+                    units={fee}
+                    token={token}
                     rate={solUsdRate}
                     className="text-faint text-xs"
                   />
@@ -848,9 +901,10 @@ function CreateForm() {
               <div className="flex justify-between">
                 <dt className="text-muted">Locked</dt>
                 <dd className="flex flex-col items-end text-foreground">
-                  <span>{formatSol(net)} {DEPOSIT_TOKEN_LABEL}</span>
-                  <UsdEstimate
-                    lamports={net}
+                  <span>{formatAmount(net, token)} {token.symbol}</span>
+                  <TokenUsdEstimate
+                    units={net}
+                    token={token}
                     rate={solUsdRate}
                     className="text-muted text-xs"
                   />
@@ -1134,7 +1188,8 @@ function CreateForm() {
             full timeline component (port-as-needed later). */}
         {amount !== null && amount > 0n && !schedule.isLumpSum && (
           <PayoutPreview
-            depositLamports={net}
+            token={token}
+            depositUnits={net}
             solUsdRate={solUsdRate}
             totalSeconds={schedule.totalSeconds}
             cliffSeconds={schedule.cliffSeconds}
@@ -1162,9 +1217,10 @@ function CreateForm() {
                 </div>
                 <div className="text-muted">Amount</div>
                 <div className="flex flex-col items-end text-foreground text-right">
-                  <span>{formatSol(net)} {DEPOSIT_TOKEN_LABEL}</span>
-                  <UsdEstimate
-                    lamports={net}
+                  <span>{formatAmount(net, token)} {token.symbol}</span>
+                  <TokenUsdEstimate
+                    units={net}
+                    token={token}
                     rate={solUsdRate}
                     className="text-muted text-xs"
                   />
@@ -1225,21 +1281,78 @@ function CreateForm() {
   );
 }
 
+function ShortfallNote({
+  shortfall,
+  token,
+  solUsdRate,
+}: {
+  shortfall: BalanceShortfall;
+  token: DepositToken;
+  solUsdRate: SolUsdRate;
+}) {
+  const rent = (
+    <>
+      ~{formatLamports(LOCK_HEADROOM_LAMPORTS)} SOL{" "}
+      <UsdEstimate
+        lamports={LOCK_HEADROOM_LAMPORTS}
+        rate={solUsdRate}
+        className="text-warning/70"
+      />
+    </>
+  );
+  return (
+    <p className="mt-2 text-sm text-warning leading-relaxed">
+      {shortfall.kind === "native" && (
+        <>
+          Wallet has {formatLamports(shortfall.haveLamports)} SOL{" "}
+          <UsdEstimate
+            lamports={shortfall.haveLamports}
+            rate={solUsdRate}
+            className="text-warning/70"
+          />. Need {formatLamports(shortfall.lockLamports)} SOL{" "}
+          <UsdEstimate
+            lamports={shortfall.lockLamports}
+            rate={solUsdRate}
+            className="text-warning/70"
+          /> for this lock plus {rent} for the one-time account rent a new
+          stream creates.
+        </>
+      )}
+      {shortfall.kind === "token" && (
+        <>
+          Wallet has {formatAmount(shortfall.haveUnits, token)} {token.symbol}.
+          This lock needs {formatAmount(shortfall.needUnits, token)}{" "}
+          {token.symbol}.
+        </>
+      )}
+      {shortfall.kind === "rent" && (
+        <>
+          Wallet has {formatLamports(shortfall.haveLamports)} SOL. Every lock
+          needs {rent} for the one-time account rent a new stream creates, even
+          when you lock {token.symbol}.
+        </>
+      )}
+    </p>
+  );
+}
+
 function PayoutPreview({
-  depositLamports,
+  token,
+  depositUnits,
   solUsdRate,
   totalSeconds,
   cliffSeconds,
   intervalSeconds,
 }: {
-  depositLamports: bigint;
-  solUsdRate: ReturnType<typeof useSolUsdRate>;
+  token: DepositToken;
+  depositUnits: bigint;
+  solUsdRate: SolUsdRate;
   totalSeconds: number;
   cliffSeconds: number;
   intervalSeconds: number;
 }) {
   const { totalIntervals, perInterval, pctPerInterval } = calculatePayoutSchedule(
-    Number(formatSol(depositLamports)),
+    toApproxNumber(depositUnits, token),
     totalSeconds,
     cliffSeconds,
     intervalSeconds,
@@ -1257,10 +1370,11 @@ function PayoutPreview({
         <div className="text-muted">Each reload</div>
         <div className="flex flex-col items-end text-foreground text-right">
           <span>
-            ~{perInterval.toFixed(perInterval >= 1 ? 2 : 4)} SOL ({pctPerInterval.toFixed(2)}%)
+            ~{perInterval.toFixed(perInterval >= 1 ? 2 : 4)} {token.symbol} ({pctPerInterval.toFixed(2)}%)
           </span>
-          <UsdEstimate
-            lamports={depositLamports / BigInt(totalIntervals)}
+          <TokenUsdEstimate
+            units={depositUnits / BigInt(totalIntervals)}
+            token={token}
             rate={solUsdRate}
             className="text-muted text-xs"
           />
